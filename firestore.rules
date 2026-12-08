@@ -1,0 +1,38 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Профіль користувача: ім'я та id пари. Читати й писати може тільки сам власник.
+    match /users/{uid} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+
+    // Пара. id документа = код запрошення (6 символів).
+    match /couples/{coupleId} {
+      function isMember() {
+        return request.auth != null && request.auth.uid in resource.data.members;
+      }
+
+      // Прочитати пару може будь-хто з акаунтом, хто знає код (потрібно, щоб приєднатися).
+      allow get: if request.auth != null;
+
+      // Створити пару можна тільки з собою як єдиним учасником.
+      allow create: if request.auth != null
+        && request.resource.data.members == [request.auth.uid];
+
+      // Оновлення: учасник пари — будь-що; чужа людина — тільки приєднатися другою.
+      allow update: if isMember() || (
+        request.auth != null
+        && resource.data.members.size() == 1
+        && request.resource.data.members == resource.data.members.concat([request.auth.uid])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members', 'names'])
+      );
+
+      // Фільми й серіали пари: доступ тільки учасникам.
+      match /items/{itemId} {
+        allow read, write: if request.auth != null
+          && request.auth.uid in get(/databases/$(database)/documents/couples/$(coupleId)).data.members;
+      }
+    }
+  }
+}
