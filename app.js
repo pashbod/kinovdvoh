@@ -17,6 +17,11 @@ const db = getFirestore(fbApp);
 
 const IMG = "https://image.tmdb.org/t/p/";
 const REGION = "UA"; // країна для «Де подивитись» (дані JustWatch)
+// MEGOGO немає в даних JustWatch, тому він додається вручну і працює лише як кнопка пошуку.
+const MEGOGO_ID = -1;
+const megogoUrl = (q) => `https://megogo.net/ua/search-extended?q=${encodeURIComponent(q)}`;
+const youtubeTrailerUrl = (q) => `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
+const jwSubs = () => (S.couple?.subs || []).filter((id) => id > 0);
 const $app = document.getElementById("app");
 
 // ---------- Стан застосунку ----------
@@ -855,7 +860,10 @@ function pickTrailer(d) {
 
 function trailerBlock(d) {
   const t = pickTrailer(d);
-  if (!t) return "";
+  if (!t) {
+    const q = `${d.title || d.name} ${yearOf(d.release_date || d.first_air_date)} трейлер`;
+    return `<a class="btn" href="${esc(youtubeTrailerUrl(q))}" target="_blank" rel="noopener">▶ Знайти трейлер на YouTube</a>`;
+  }
   const open = S.trailerOpen[d.id];
   if (open) {
     return `<div class="trailer"><iframe src="https://www.youtube-nocookie.com/embed/${esc(open)}?autoplay=1&rel=0"
@@ -872,7 +880,10 @@ function providersBlock(d) {
   const subs = new Set(S.couple?.subs || []);
   const head = `<h2>Де подивитись в Україні</h2>`;
   const note = `<span class="tmdb-note">Дані: JustWatch. Натисни на сервіс — відкриється сторінка з переходом у нього.</span>`;
-  if (!r) return `<section class="sec">${head}<p class="muted small">Для України поки немає даних, де цей ${d.title ? "фільм" : "серіал"} доступний легально.</p>${note}</section>`;
+  const title = d.title || d.name || "";
+  const megogo = `<div class="prov-row"><span class="muted small">Перевірити вручну</span><div class="provs">
+    <a class="prov${subs.has(MEGOGO_ID) ? " mine" : ""}" href="${esc(megogoUrl(title))}" target="_blank" rel="noopener"><span class="prov-txt">MEGOGO</span><span>Шукати в MEGOGO</span></a></div></div>`;
+  if (!r) return `<section class="sec">${head}<p class="muted small">У JustWatch немає даних для України про цей ${d.title ? "фільм" : "серіал"}.</p>${megogo}${note}</section>`;
   const mine = (r.flatrate || []).filter((p) => subs.has(p.provider_id));
   const link = typeof r.link === "string" && r.link.startsWith("https://") ? r.link : "https://www.themoviedb.org/";
   const rows = PROVIDER_GROUPS.filter(([k]) => r[k]?.length).map(([k, label]) => `
@@ -882,7 +893,7 @@ function providersBlock(d) {
     </div></div>`).join("");
   return `<section class="sec">${head}
     ${mine.length ? `<div class="banner ok">Є на вашій підписці: <b>${esc(mine.map((p) => p.provider_name).join(", "))}</b></div>` : ""}
-    ${rows || `<p class="muted small">Немає даних.</p>`}${note}</section>`;
+    ${rows || `<p class="muted small">Немає даних.</p>`}${megogo}${note}</section>`;
 }
 
 function providersOf(type, id) {
@@ -891,7 +902,7 @@ function providersOf(type, id) {
 
 // Позначки «є на підписці» у списках
 async function loadAvail() {
-  const subs = new Set(S.couple?.subs || []);
+  const subs = new Set(jwSubs());
   const els = [...document.querySelectorAll("[data-avail]")];
   if (!subs.size) return;
   for (const el of els) {
@@ -927,7 +938,8 @@ async function loadSubsPicker() {
   const subs = new Set(S.couple?.subs || []);
   // Спершу обрані, далі найпопулярніші в Україні
   const top = [...list.filter((p) => subs.has(p.provider_id)), ...list.filter((p) => !subs.has(p.provider_id)).slice(0, 30)];
-  box.innerHTML = top.map((p) => `<button class="chip prov-chip${subs.has(p.provider_id) ? " on" : ""}" aria-pressed="${subs.has(p.provider_id)}"
+  const mg = subs.has(MEGOGO_ID);
+  box.innerHTML = `<button class="chip prov-chip${mg ? " on" : ""}" aria-pressed="${mg}" data-action="sub" data-id="${MEGOGO_ID}"><span class="prov-txt sm">MG</span>MEGOGO <span class="muted">(лише пошук)</span></button>` + top.map((p) => `<button class="chip prov-chip${subs.has(p.provider_id) ? " on" : ""}" aria-pressed="${subs.has(p.provider_id)}"
     data-action="sub" data-id="${p.provider_id}">${p.logo_path ? `<img src="${esc(img(p.logo_path, "w92"))}" alt="">` : ""}${esc(p.provider_name)}</button>`).join("")
     || `<span class="muted small">Для України сервісів не знайдено</span>`;
 }
@@ -943,7 +955,11 @@ async function toggleSub(id) {
 
 // ---------- Підбірка «На ваших підписках» на головній ----------
 function subsSection() {
-  const subs = S.couple?.subs || [];
+  const subs = jwSubs();
+  if (!subs.length && (S.couple?.subs || []).includes(MEGOGO_ID)) {
+    return `<section class="sec"><h2>На ваших підписках</h2>
+      <p class="muted small">Для MEGOGO підбірка недоступна: про його каталог немає відкритих даних. На картці кожного фільму є кнопка «Шукати в MEGOGO».</p></section>`;
+  }
   if (!subs.length) {
     return `<section class="sec"><h2>На ваших підписках</h2>
       <p class="muted small">Відміть у <a href="#/profile" class="link">Профілі</a> свої сервіси (наприклад, MEGOGO чи Max) — і тут з'явиться, що можна подивитись прямо зараз.</p></section>`;
@@ -968,7 +984,7 @@ function refreshDisc() {
 
 async function loadDisc() {
   const box = document.getElementById("disc");
-  const subs = S.couple?.subs || [];
+  const subs = jwSubs();
   if (!box || !subs.length) return;
   const { type, anim } = S.disc;
   const key = `${type}|${anim}`;

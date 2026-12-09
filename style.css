@@ -180,3 +180,11 @@ form.row { align-items: flex-end; }
 .prov-chip { display: inline-flex; align-items: center; gap: 8px; padding-left: 6px; }
 .prov-chip img { width: 28px; height: 28px; border-radius: 7px; }
 .link { text-decoration: underline; color: var(--accent); }
+.prov-txt { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; height: 36px; padding: 0 6px; border-radius: 9px;
+  background: #2A2F3A; color: var(--text); font-size: 10px; font-weight: 800; letter-spacing: .3px; }
+.prov-txt.sm { min-width: 28px; height: 28px; font-size: 10px; }
+/* Темна тонка смуга прокрутки для горизонтальних підбірок */
+.hscroll { scrollbar-width: thin; scrollbar-color: #3A3F4A transparent; }
+.hscroll::-webkit-scrollbar { height: 6px; }
+.hscroll::-webkit-scrollbar-track { background: transparent; }
+.hscroll::-webkit-scrollbar-thumb { background: #3A3F4A; border-radius: 3px; }
