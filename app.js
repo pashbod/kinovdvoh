@@ -7,7 +7,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
 import {
   getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, onSnapshot,
-  collection, serverTimestamp, deleteField, arrayUnion
+  collection, serverTimestamp, deleteField, arrayUnion, arrayRemove
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
 import { firebaseConfig, TMDB_TOKEN } from "./config.js";
 
@@ -16,6 +16,7 @@ const auth = getAuth(fbApp);
 const db = getFirestore(fbApp);
 
 const IMG = "https://image.tmdb.org/t/p/";
+const REGION = "UA"; // країна для «Де подивитись» (дані JustWatch)
 const $app = document.getElementById("app");
 
 // ---------- Стан застосунку ----------
@@ -34,6 +35,8 @@ const S = {
   current: null,       // { type, data } — відкрита картка
   lastHash: null,
   flash: "",
+  trailerOpen: {},     // tvId/movieId -> ключ YouTube, якщо трейлер розгорнуто
+  disc: { type: "movie", anim: false }, // підбірка «На ваших підписках»
   pendingRender: false
 };
 
@@ -278,11 +281,13 @@ function render() {
   const [page, id] = route();
   if (page === "movie" || page === "tv") return renderDetail(page, id);
   S.lastHash = location.hash;
-  if (page === "lists") return void ($app.innerHTML = shell(listsView(), "lists"));
+  if (page === "lists") { $app.innerHTML = shell(listsView(), "lists"); loadAvail(); return; }
   if (page === "stats") return void ($app.innerHTML = shell(statsView(), "stats"));
-  if (page === "profile") return void ($app.innerHTML = shell(profileView(), "profile"));
+  if (page === "profile") { $app.innerHTML = shell(profileView(), "profile"); loadSubsPicker(); return; }
   $app.innerHTML = shell(homeView(), "home");
   loadRecs();
+  loadNext();
+  loadDisc();
 }
 
 window.addEventListener("hashchange", () => {
@@ -312,13 +317,14 @@ function ratingsMini(it) {
   </div>`;
 }
 
-function itemRow(it, extra = "") {
+function itemRow(it, extra = "", avail = false) {
   return `<a class="row-card" href="#/${it.type}/${it.tmdbId}">
     ${posterBox(it.poster, it.title, "sm")}
     <div class="grow col">
       <span class="title">${esc(it.title)}</span>
       <span class="muted small">${metaOf(it)}</span>
       ${extra ? `<span class="small">${extra}</span>` : ""}
+      ${avail ? `<span class="avail small" data-avail="${it.type}/${it.tmdbId}"></span>` : ""}
     </div>
     ${ratingsMini(it)}
   </a>`;
@@ -348,10 +354,13 @@ function homeView() {
   </label>
   <div id="results">${resultsHTML()}</div>
   <button class="btn primary wide" data-action="random">${icon("dice", 20)} Рандом із «Хочемо подивитись»</button>
-  ${watching.length ? `<section class="sec"><h2>Дивимось зараз</h2>${watching.map((it) => {
+  ${watching.length ? `<section class="sec"><h2>Продовжити</h2>${watching.map((it) => {
     const p = progressOf(it);
-    return itemRow(it, `<span class="bar"><span style="width:${p.pct}%"></span></span> ${p.n} з ${p.total || "?"} серій${it.togetherOnly ? " · тільки разом" : ""}`);
+    if (it.type !== "tv") return itemRow(it, "Дивимось зараз");
+    return `<div class="continue">${itemRow(it, `<span class="bar"><span style="width:${p.pct}%"></span></span> ${p.n} з ${p.total || "?"} серій${it.togetherOnly ? " · тільки разом" : ""}`)}
+      <div class="next-ep" data-next="${it.id}"><span class="muted small">Шукаю наступну серію…</span></div></div>`;
   }).join("")}</section>` : ""}
+  ${subsSection()}
   <section class="sec"><h2>Рекомендації для вас</h2><p class="muted small" id="recs-why"></p><div class="hscroll" id="recs"><span class="muted small">Завантаження…</span></div></section>
   ${recent.length ? `<section class="sec"><h2>Нещодавно подивились</h2>${recent.map((it) => itemRow(it, esc(fmtDate(it.watchedAt)))).join("")}</section>` : ""}
   <p class="tmdb-note">Дані про фільми: TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.</p>`;
@@ -478,7 +487,7 @@ async function renderDetail(type, id) {
   }
   let data, season = null;
   try {
-    data = await tmdb(`${type}/${id}`, { append_to_response: "recommendations" });
+    data = await tmdb(`${type}/${id}`, { append_to_response: "recommendations,videos,watch/providers", include_video_language: "uk,en" });
     if (!data.overview) {
       const en = await tmdb(`${type}/${id}`, { language: "en-US" });
       data = { ...data, overview: en.overview };
@@ -551,9 +560,11 @@ function detailView(type, d, season) {
     </div>
     <div class="facts">${facts}</div>
     ${d.overview ? `<p class="overview">${esc(d.overview)}</p>` : ""}
+    ${trailerBlock(d)}
     <div class="segs" role="group" aria-label="Статус">
       ${statusBtn("want", "Хочемо")}${statusBtn("watching", "Дивимось")}${statusBtn("watched", "Подивились")}
     </div>
+    ${providersBlock(d)}
     ${it ? `<p class="muted small">Додав(ла): ${esc(nameOf(it.addedBy))}${it.watchedAt && status === "watched" ? ` · подивились ${esc(fmtDate(it.watchedAt))}` : ""}</p>` : ""}
     ${type === "tv" ? tvBlock(d, it, season) : ""}
     ${ratingBlock(it)}
@@ -753,7 +764,7 @@ function listsView() {
         const p = progressOf(it);
         extra = `${p.n} з ${p.total || "?"} серій${it.togetherOnly ? " · тільки разом" : ""}`;
       } else extra = `Додав(ла): ${esc(nameOf(it.addedBy))}`;
-      return itemRow(it, extra);
+      return itemRow(it, extra, it.status !== "watched");
     }).join("") : `<div class="empty muted">Тут поки порожньо. Знайди щось через пошук на головній.</div>`}
   </div>`;
 }
@@ -819,6 +830,12 @@ function profileView() {
     <div class="code-box"><span class="muted small">Код пари</span><b class="code">${esc(S.couple.id)}</b>
       <button class="btn" data-action="copy-code">Скопіювати</button></div>
   </div>
+  <section class="card col gap10">
+    <h2>Наші підписки</h2>
+    <span class="muted small">Відміть сервіси, які у вас є. Тоді на головній з'явиться підбірка «На ваших підписках», а в списках — позначки, що де доступно.</span>
+    <div class="chips" id="subs-picker"><span class="muted small">Завантаження сервісів…</span></div>
+    <span class="tmdb-note">Дані про сервіси в Україні: JustWatch.</span>
+  </section>
   <div class="card col gap8 small">
     <b>Як встановити як застосунок</b>
     <span class="muted">iPhone (Safari): «Поділитися» → «На екран Додому».</span>
@@ -827,6 +844,199 @@ function profileView() {
   <button class="btn ghost danger" data-action="logout">Вийти з акаунта</button>
   <p class="tmdb-note">Дані про фільми та постери: <a href="https://www.themoviedb.org/" target="_blank" rel="noopener">TMDB</a>.
   This product uses the TMDB API but is not endorsed or certified by TMDB.</p>`;
+}
+
+// ---------- Трейлер ----------
+function pickTrailer(d) {
+  const v = (d.videos?.results || []).filter((x) => x.site === "YouTube" && /^[\w-]{6,20}$/.test(x.key || ""));
+  const score = (x) => (x.type === "Trailer" ? 4 : x.type === "Teaser" ? 2 : 0) + (x.iso_639_1 === "uk" ? 2 : 0) + (x.official ? 1 : 0);
+  return v.sort((a, b) => score(b) - score(a))[0] || null;
+}
+
+function trailerBlock(d) {
+  const t = pickTrailer(d);
+  if (!t) return "";
+  const open = S.trailerOpen[d.id];
+  if (open) {
+    return `<div class="trailer"><iframe src="https://www.youtube-nocookie.com/embed/${esc(open)}?autoplay=1&rel=0"
+      title="Трейлер" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen loading="lazy"></iframe></div>`;
+  }
+  return `<button class="btn" data-action="trailer" data-key="${esc(t.key)}">▶ Дивитись трейлер${t.iso_639_1 === "uk" ? " (укр.)" : ""}</button>`;
+}
+
+// ---------- Де подивитись (дані JustWatch через TMDB) ----------
+const PROVIDER_GROUPS = [["flatrate", "За підпискою"], ["free", "Безкоштовно"], ["ads", "З рекламою"], ["rent", "Оренда"], ["buy", "Купити"]];
+
+function providersBlock(d) {
+  const r = d["watch/providers"]?.results?.[REGION];
+  const subs = new Set(S.couple?.subs || []);
+  const head = `<h2>Де подивитись в Україні</h2>`;
+  const note = `<span class="tmdb-note">Дані: JustWatch. Натисни на сервіс — відкриється сторінка з переходом у нього.</span>`;
+  if (!r) return `<section class="sec">${head}<p class="muted small">Для України поки немає даних, де цей ${d.title ? "фільм" : "серіал"} доступний легально.</p>${note}</section>`;
+  const mine = (r.flatrate || []).filter((p) => subs.has(p.provider_id));
+  const link = typeof r.link === "string" && r.link.startsWith("https://") ? r.link : "https://www.themoviedb.org/";
+  const rows = PROVIDER_GROUPS.filter(([k]) => r[k]?.length).map(([k, label]) => `
+    <div class="prov-row"><span class="muted small">${label}</span><div class="provs">
+      ${r[k].map((p) => `<a class="prov${subs.has(p.provider_id) ? " mine" : ""}" href="${esc(link)}" target="_blank" rel="noopener" title="${esc(p.provider_name)}">
+        ${p.logo_path ? `<img src="${esc(img(p.logo_path, "w92"))}" alt="" loading="lazy">` : ""}<span>${esc(p.provider_name)}</span></a>`).join("")}
+    </div></div>`).join("");
+  return `<section class="sec">${head}
+    ${mine.length ? `<div class="banner ok">Є на вашій підписці: <b>${esc(mine.map((p) => p.provider_name).join(", "))}</b></div>` : ""}
+    ${rows || `<p class="muted small">Немає даних.</p>`}${note}</section>`;
+}
+
+function providersOf(type, id) {
+  return tmdb(`${type}/${id}/watch/providers`).then((d) => d.results?.[REGION] || null);
+}
+
+// Позначки «є на підписці» у списках
+async function loadAvail() {
+  const subs = new Set(S.couple?.subs || []);
+  const els = [...document.querySelectorAll("[data-avail]")];
+  if (!subs.size) return;
+  for (const el of els) {
+    const [type, id] = el.dataset.avail.split("/");
+    providersOf(type, id).then((r) => {
+      const names = (r?.flatrate || []).filter((p) => subs.has(p.provider_id)).map((p) => p.provider_name);
+      if (names.length && document.body.contains(el)) {
+        el.textContent = `Є на підписці: ${names.join(", ")}`;
+        el.classList.add("on");
+      }
+    }).catch(() => {});
+  }
+}
+
+// ---------- Підписки пари ----------
+async function loadSubsPicker() {
+  const box = document.getElementById("subs-picker");
+  if (!box) return;
+  let list;
+  try {
+    const [m, t] = await Promise.all([
+      tmdb("watch/providers/movie", { watch_region: REGION }),
+      tmdb("watch/providers/tv", { watch_region: REGION })
+    ]);
+    const map = new Map();
+    for (const p of [...(m.results || []), ...(t.results || [])]) if (!map.has(p.provider_id)) map.set(p.provider_id, p);
+    list = [...map.values()].sort((a, b) => (a.display_priorities?.[REGION] ?? a.display_priority ?? 999) - (b.display_priorities?.[REGION] ?? b.display_priority ?? 999));
+  } catch (e) {
+    if (document.body.contains(box)) box.innerHTML = `<span class="error small">Не вдалося завантажити список сервісів</span>`;
+    return;
+  }
+  if (!document.body.contains(box)) return;
+  const subs = new Set(S.couple?.subs || []);
+  // Спершу обрані, далі найпопулярніші в Україні
+  const top = [...list.filter((p) => subs.has(p.provider_id)), ...list.filter((p) => !subs.has(p.provider_id)).slice(0, 30)];
+  box.innerHTML = top.map((p) => `<button class="chip prov-chip${subs.has(p.provider_id) ? " on" : ""}" aria-pressed="${subs.has(p.provider_id)}"
+    data-action="sub" data-id="${p.provider_id}">${p.logo_path ? `<img src="${esc(img(p.logo_path, "w92"))}" alt="">` : ""}${esc(p.provider_name)}</button>`).join("")
+    || `<span class="muted small">Для України сервісів не знайдено</span>`;
+}
+
+async function toggleSub(id) {
+  const on = (S.couple?.subs || []).includes(id);
+  try {
+    await updateDoc(doc(db, "couples", S.couple.id), { subs: on ? arrayRemove(id) : arrayUnion(id) });
+  } catch (e) {
+    alertMsg(`Не вдалося зберегти: ${e.code || e.message}`);
+  }
+}
+
+// ---------- Підбірка «На ваших підписках» на головній ----------
+function subsSection() {
+  const subs = S.couple?.subs || [];
+  if (!subs.length) {
+    return `<section class="sec"><h2>На ваших підписках</h2>
+      <p class="muted small">Відміть у <a href="#/profile" class="link">Профілі</a> свої сервіси (наприклад, MEGOGO чи Max) — і тут з'явиться, що можна подивитись прямо зараз.</p></section>`;
+  }
+  const t = S.disc.type;
+  return `<section class="sec"><h2>На ваших підписках</h2>
+    <div class="chips">
+      <button class="chip${t === "movie" ? " on" : ""}" aria-pressed="${t === "movie"}" data-action="disc-type" data-t="movie">Фільми</button>
+      <button class="chip${t === "tv" ? " on" : ""}" aria-pressed="${t === "tv"}" data-action="disc-type" data-t="tv">Серіали</button>
+      <button class="chip${S.disc.anim ? " on" : ""}" aria-pressed="${S.disc.anim}" data-action="disc-anim">Анімація</button>
+    </div>
+    <div class="hscroll" id="disc"><span class="muted small">Завантаження…</span></div></section>`;
+}
+
+function refreshDisc() {
+  // Перемальовуємо лише чипи й підбірку, щоб не скидати решту головної
+  const sec = document.getElementById("disc")?.closest("section");
+  if (!sec) return render();
+  sec.outerHTML = subsSection();
+  loadDisc();
+}
+
+async function loadDisc() {
+  const box = document.getElementById("disc");
+  const subs = S.couple?.subs || [];
+  if (!box || !subs.length) return;
+  const { type, anim } = S.disc;
+  const key = `${type}|${anim}`;
+  box.dataset.key = key;
+  let list = [];
+  try {
+    const d = await tmdb(`discover/${type}`, {
+      with_watch_providers: subs.join("|"), watch_region: REGION, sort_by: "popularity.desc",
+      ...(anim ? { with_genres: "16" } : {})
+    });
+    list = d.results || [];
+  } catch (e) {
+    if (document.body.contains(box)) box.innerHTML = `<span class="error small">Не вдалося завантажити підбірку</span>`;
+    return;
+  }
+  if (!document.body.contains(box) || box.dataset.key !== key) return;
+  box.innerHTML = list.slice(0, 20).map((r) => {
+    const title = type === "movie" ? r.title : r.name;
+    const inList = S.items.get(itemKey(type, r.id));
+    return posterTile(type, r.id, title, r.poster_path,
+      inList ? { want: "у «Хочемо»", watching: "дивимось", watched: "подивились" }[inList.status] : yearOf(type === "movie" ? r.release_date : r.first_air_date));
+  }).join("") || `<span class="muted small">Нічого не знайшлось. Можливо, для України мало даних.</span>`;
+}
+
+// ---------- «Продовжити»: наступна серія ----------
+async function loadNext() {
+  for (const el of document.querySelectorAll("[data-next]")) {
+    const it = S.items.get(el.dataset.next);
+    if (!it) continue;
+    try {
+      const d = await tmdb(`tv/${it.tmdbId}`);
+      const prog = it.progress || {};
+      const seasons = (d.seasons || []).filter((s) => s.season_number > 0 && s.episode_count > 0);
+      let next = null;
+      for (const s of seasons) {
+        for (let e = 1; e <= s.episode_count && !next; e++) if (!prog[`${s.season_number}-${e}`]) next = { s: s.season_number, e };
+        if (next) break;
+      }
+      if (!document.body.contains(el)) continue;
+      if (!next) { el.innerHTML = `<span class="muted small">Усі серії, що вийшли, переглянуті</span>`; continue; }
+      let title = "", min = it.runtime || 0;
+      try {
+        const season = await tmdb(`tv/${it.tmdbId}/season/${next.s}`);
+        const ep = (season.episodes || []).find((x) => x.episode_number === next.e);
+        if (ep) { title = ep.name || ""; min = ep.runtime || min; }
+      } catch {}
+      if (!document.body.contains(el)) continue;
+      el.innerHTML = `<div class="grow col"><span class="small"><b>Наступна: S${next.s} · E${next.e}</b>${title ? ` «${esc(title)}»` : ""}</span>
+        <span class="muted small">${min ? fmtMin(min) : ""}</span></div>
+        <button class="btn sm" data-action="next-ep" data-id="${esc(it.id)}" data-s="${next.s}" data-e="${next.e}" data-min="${min}">${icon("check", 16)} Переглянули</button>`;
+    } catch {
+      if (document.body.contains(el)) el.innerHTML = "";
+    }
+  }
+}
+
+async function quickEpisode(docId, s, e, min) {
+  const it = S.items.get(docId);
+  if (!it) return;
+  const ch = { [`progress.${s}-${e}`]: min || 0, updatedAt: serverTimestamp() };
+  const count = Object.keys(it.progress || {}).length + 1;
+  if (it.episodes && count >= it.episodes) { ch.status = "watched"; ch.watchedAt = serverTimestamp(); }
+  try {
+    await updateDoc(doc(db, "couples", S.couple.id, "items", docId), ch);
+    alertMsg(`S${s} · E${e} відмічено`);
+  } catch (err) {
+    alertMsg(`Не вдалося зберегти: ${err.code || err.message}`);
+  }
 }
 
 // ---------- Обробка подій (делегування) ----------
@@ -853,6 +1063,14 @@ document.addEventListener("click", async (e) => {
       break;
     case "list-tab": S.listTab = el.dataset.tab; render(); break;
     case "list-filter": S.listFilter = el.dataset.f; render(); break;
+    case "trailer":
+      S.trailerOpen[S.current.data.id] = el.dataset.key;
+      render();
+      break;
+    case "sub": toggleSub(Number(el.dataset.id)); break;
+    case "disc-type": S.disc.type = el.dataset.t; refreshDisc(); break;
+    case "disc-anim": S.disc.anim = !S.disc.anim; refreshDisc(); break;
+    case "next-ep": quickEpisode(el.dataset.id, el.dataset.s, el.dataset.e, Number(el.dataset.min)); break;
     case "copy-code":
       try { await navigator.clipboard.writeText(S.couple.id); alertMsg("Код скопійовано"); }
       catch { alertMsg(`Код: ${S.couple.id}`); }
