@@ -3,7 +3,8 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
 import {
   getAuth, onAuthStateChanged, createUserWithEmailAndPassword,
-  signInWithEmailAndPassword, signOut
+  signInWithEmailAndPassword, signOut, sendPasswordResetEmail,
+  updatePassword, reauthenticateWithCredential, EmailAuthProvider
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
 import {
   getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, onSnapshot,
@@ -165,6 +166,7 @@ function renderAuth(mode = "login", error = "") {
     <label class="field">Пароль<input name="password" type="password" required minlength="6" autocomplete="${reg ? "new-password" : "current-password"}"></label>
     ${error ? `<p class="error">${esc(error)}</p>` : ""}
     <button class="btn primary" type="submit">${reg ? "Зареєструватися" : "Увійти"}</button>
+    ${reg ? "" : `<button class="btn ghost" type="button" data-action="forgot">Забув пароль?</button>`}
     <button class="btn ghost" type="button" data-action="auth-mode" data-mode="${reg ? "login" : "register"}">
       ${reg ? "Вже є акаунт? Увійти" : "Немає акаунта? Зареєструватися"}</button>
   </form></div>`;
@@ -178,7 +180,9 @@ const AUTH_ERR = {
   "auth/weak-password": "Пароль має бути щонайменше 6 символів",
   "auth/invalid-email": "Некоректний email",
   "auth/too-many-requests": "Забагато спроб. Спробуй трохи пізніше",
-  "auth/network-request-failed": "Немає з'єднання з інтернетом"
+  "auth/network-request-failed": "Немає з'єднання з інтернетом",
+  "auth/missing-email": "Вкажи email",
+  "auth/requires-recent-login": "З міркувань безпеки вийди й увійди знову, а потім повтори"
 };
 
 // ---------- Екран створення пари ----------
@@ -358,7 +362,7 @@ function homeView() {
     <input id="q" data-keep="1" type="search" placeholder="Пошук фільмів і серіалів" autocomplete="off" value="${esc(S.search.q)}">
   </label>
   <div id="results">${resultsHTML()}</div>
-  <button class="btn primary wide" data-action="random">${icon("dice", 20)} Рандом із «Хочемо подивитись»</button>
+  <button class="btn primary wide" data-action="random">${icon("dice", 20)} Рандом із «Хочемо Лєрку»</button>
   ${watching.length ? `<section class="sec"><h2>Продовжити</h2>${watching.map((it) => {
     const p = progressOf(it);
     if (it.type !== "tv") return itemRow(it, "Дивимось зараз");
@@ -382,7 +386,7 @@ function resultsHTML() {
     const title = type === "movie" ? r.title : r.name;
     const year = yearOf(type === "movie" ? r.release_date : r.first_air_date);
     const inList = S.items.get(itemKey(type, r.id));
-    const st = inList ? { want: "Хочемо", watching: "Дивимось", watched: "Подивились" }[inList.status] : "";
+    const st = inList ? { want: "Хочемо Лєрку", watching: "Дивимось", watched: "Подивились" }[inList.status] : "";
     return `<a class="row-card" href="#/${type}/${r.id}">
       ${posterBox(r.poster_path, title, "sm")}
       <div class="grow col"><span class="title">${esc(title)}</span>
@@ -461,7 +465,7 @@ function posterTile(type, id, title, path, sub) {
 function randomPick() {
   const want = itemsArr().filter((i) => i.status === "want");
   if (!want.length) {
-    alertMsg("Список «Хочемо подивитись» поки порожній. Додай щось через пошук.");
+    alertMsg("Список «Хочемо Лєрку» поки порожній. Додай щось через пошук.");
     return;
   }
   const it = want[Math.floor(Math.random() * want.length)];
@@ -567,7 +571,7 @@ function detailView(type, d, season) {
     ${d.overview ? `<p class="overview">${esc(d.overview)}</p>` : ""}
     ${trailerBlock(d)}
     <div class="segs" role="group" aria-label="Статус">
-      ${statusBtn("want", "Хочемо")}${statusBtn("watching", "Дивимось")}${statusBtn("watched", "Подивились")}
+      ${statusBtn("want", "Хочемо Лєрку")}${statusBtn("watching", "Дивимось")}${statusBtn("watched", "Подивились")}
     </div>
     ${providersBlock(d)}
     ${it ? `<p class="muted small">Додав(ла): ${esc(nameOf(it.addedBy))}${it.watchedAt && status === "watched" ? ` · подивились ${esc(fmtDate(it.watchedAt))}` : ""}</p>` : ""}
@@ -744,7 +748,7 @@ async function removeItem() {
 // ---------- Списки ----------
 function listsView() {
   const all = itemsArr();
-  const tabs = [["want", "Хочемо"], ["watching", "Дивимось"], ["watched", "Подивились"]];
+  const tabs = [["want", "Хочемо Лєрку"], ["watching", "Дивимось"], ["watched", "Подивились"]];
   let list = all.filter((i) => i.status === S.listTab);
   if (S.listFilter !== "all") list = list.filter((i) => i.type === S.listFilter);
   const sortKey = S.listTab === "watched" ? "watchedAt" : S.listTab === "watching" ? "updatedAt" : "addedAt";
@@ -757,7 +761,7 @@ function listsView() {
   <h1 class="h1">Наші списки</h1>
   <div class="segs" role="tablist">
     ${tabs.map(([k, l]) => `<button role="tab" class="seg${S.listTab === k ? " on" : ""}" aria-selected="${S.listTab === k}"
-      data-action="list-tab" data-tab="${k}">${l} · ${all.filter((i) => i.status === k).length}</button>`).join("")}
+      data-action="list-tab" data-tab="${k}"><span>${l}</span><span class="seg-n">${all.filter((i) => i.status === k).length}</span></button>`).join("")}
   </div>
   <div class="chips">${chip("all", "Усе")}${chip("movie", "Фільми")}${chip("tv", "Серіали")}</div>
   ${wantMin ? `<p class="muted small">Якщо подивитись усе: ≈ ${fmtMin(wantMin)}</p>` : ""}
@@ -835,6 +839,22 @@ function profileView() {
     <div class="code-box"><span class="muted small">Код пари</span><b class="code">${esc(S.couple.id)}</b>
       <button class="btn" data-action="copy-code">Скопіювати</button></div>
   </div>
+  <form class="card col gap10" data-form="profile-name">
+    <h2>Моє ім'я</h2>
+    <div class="row wrap-row">
+      <label class="field grow"><span class="sr">Ім'я</span>
+        <input name="name" data-keep="1" maxlength="30" required value="${esc(nameOf(me()))}"></label>
+      <button class="btn" type="submit">Зберегти</button>
+    </div>
+  </form>
+  <form class="card col gap10" data-form="change-pw">
+    <h2>Змінити пароль</h2>
+    <label class="field">Поточний пароль<input name="current" type="password" data-keep="1" required autocomplete="current-password"></label>
+    <label class="field">Новий пароль<input name="next" type="password" data-keep="1" required minlength="6" autocomplete="new-password"></label>
+    <label class="field">Повтори новий пароль<input name="repeat" type="password" data-keep="1" required minlength="6" autocomplete="new-password"></label>
+    <p class="error" id="pw-error" hidden></p>
+    <button class="btn" type="submit">Змінити пароль</button>
+  </form>
   <section class="card col gap10">
     <h2>Наші підписки</h2>
     <span class="muted small">Відміть сервіси, які у вас є. Тоді на головній з'явиться підбірка «На ваших підписках», а в списках — позначки, що де доступно.</span>
@@ -1005,7 +1025,7 @@ async function loadDisc() {
     const title = type === "movie" ? r.title : r.name;
     const inList = S.items.get(itemKey(type, r.id));
     return posterTile(type, r.id, title, r.poster_path,
-      inList ? { want: "у «Хочемо»", watching: "дивимось", watched: "подивились" }[inList.status] : yearOf(type === "movie" ? r.release_date : r.first_air_date));
+      inList ? { want: "у «Хочемо Лєрку»", watching: "дивимось", watched: "подивились" }[inList.status] : yearOf(type === "movie" ? r.release_date : r.first_air_date));
   }).join("") || `<span class="muted small">Нічого не знайшлось. Можливо, для України мало даних.</span>`;
 }
 
@@ -1055,6 +1075,57 @@ async function quickEpisode(docId, s, e, min) {
   }
 }
 
+// ---------- Профіль: ім'я та пароль ----------
+async function saveName(name) {
+  name = name.trim().slice(0, 30);
+  if (!name) return alertMsg("Ім'я не може бути порожнім");
+  if (name === nameOf(me())) return alertMsg("Ім'я не змінилось");
+  try {
+    await updateDoc(doc(db, "couples", S.couple.id), { [`names.${me()}`]: name });
+    await setDoc(doc(db, "users", me()), { name }, { merge: true });
+    document.activeElement?.blur();
+    alertMsg("Ім'я збережено");
+  } catch (e) {
+    alertMsg(`Не вдалося зберегти: ${e.code || e.message}`);
+  }
+}
+
+async function changePassword(form, f) {
+  const errEl = form.querySelector("#pw-error");
+  const showErr = (t) => { errEl.textContent = t; errEl.hidden = false; };
+  errEl.hidden = true;
+  const current = String(f.get("current") || "");
+  const next = String(f.get("next") || "");
+  if (next !== String(f.get("repeat") || "")) return showErr("Нові паролі не збігаються");
+  if (next === current) return showErr("Новий пароль має відрізнятися від поточного");
+  try {
+    // Firebase вимагає нещодавнього входу для зміни пароля, тому спершу підтверджуємо поточний
+    const cred = EmailAuthProvider.credential(S.user.email, current);
+    await reauthenticateWithCredential(S.user, cred);
+    await updatePassword(S.user, next);
+    form.reset();
+    document.activeElement?.blur();
+    alertMsg("Пароль змінено");
+  } catch (e) {
+    const map = { ...AUTH_ERR, "auth/invalid-credential": "Поточний пароль неправильний", "auth/wrong-password": "Поточний пароль неправильний" };
+    showErr(map[e.code] || e.code || e.message);
+  }
+}
+
+async function forgotPassword(form) {
+  const email = form?.querySelector('[name="email"]')?.value.trim();
+  if (!email) return renderAuth("login", "Впиши email у поле вище, і ми надішлемо лист для скидання пароля");
+  try {
+    await sendPasswordResetEmail(auth, email);
+  } catch (e) {
+    if (e.code === "auth/invalid-email") return renderAuth("login", AUTH_ERR[e.code]);
+    if (e.code === "auth/network-request-failed") return renderAuth("login", AUTH_ERR[e.code]);
+    // Інші помилки не показуємо, щоб не підказувати, чи існує такий акаунт
+  }
+  renderAuth("login");
+  alertMsg("Якщо такий акаунт існує, лист для скидання пароля вже в пошті. Перевір і «Спам»");
+}
+
 // ---------- Обробка подій (делегування) ----------
 document.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-action]");
@@ -1063,6 +1134,7 @@ document.addEventListener("click", async (e) => {
   switch (a) {
     case "reload": location.reload(); break;
     case "auth-mode": renderAuth(el.dataset.mode); break;
+    case "forgot": forgotPassword(el.closest("form")); break;
     case "logout": await signOut(auth); location.hash = ""; break;
     case "create-couple": createCouple(); break;
     case "random": randomPick(); break;
@@ -1110,6 +1182,10 @@ document.addEventListener("submit", async (e) => {
       await createUserWithEmailAndPassword(auth, f.get("email").trim(), f.get("password"));
     } else if (kind === "join") {
       await joinCouple(String(f.get("code") || ""));
+    } else if (kind === "profile-name") {
+      await saveName(String(f.get("name") || ""));
+    } else if (kind === "change-pw") {
+      await changePassword(form, f);
     }
   } catch (err) {
     if (kind === "login" || kind === "register") renderAuth(kind, AUTH_ERR[err.code] || err.code || err.message);

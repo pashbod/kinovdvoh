@@ -188,3 +188,7 @@ form.row { align-items: flex-end; }
 .hscroll::-webkit-scrollbar { height: 6px; }
 .hscroll::-webkit-scrollbar-track { background: transparent; }
 .hscroll::-webkit-scrollbar-thumb { background: #3A3F4A; border-radius: 3px; }
+.wrap-row { flex-wrap: wrap; align-items: flex-end; }
+/* Вкладки зі списками: назва + число окремим рядком, щоб довгі назви не ламали вигляд */
+.seg { line-height: 1.2; padding: 4px 6px; }
+.seg .seg-n { display: block; font-size: 12px; opacity: .75; margin-top: 2px; }
