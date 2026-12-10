@@ -16,6 +16,7 @@ const fbApp = initializeApp(firebaseConfig);
 const auth = getAuth(fbApp);
 const db = getFirestore(fbApp);
 
+const APP_VERSION = "1.8";
 const IMG = "https://image.tmdb.org/t/p/";
 const REGION = "UA"; // країна для «Де подивитись» (дані JustWatch)
 // MEGOGO немає в даних JustWatch, тому він додається вручну і працює лише як кнопка пошуку.
@@ -40,6 +41,8 @@ const S = {
   search: { q: "", results: [], seq: 0 },
   listTab: "want",
   listFilter: "all",
+  listQuery: "",       // пошук у списках
+  listSort: "recent",  // сортування у списках
   season: {},          // tvId -> обраний сезон
   current: null,       // { type, data } — відкрита картка
   lastHash: null,
@@ -763,25 +766,41 @@ async function removeItem() {
 }
 
 // ---------- Списки ----------
-function listsView() {
-  const all = itemsArr();
-  const tabs = [["want", "Хочемо Лєрку"], ["watching", "Дивимось"], ["watched", "Подивились"]];
-  let list = all.filter((i) => i.status === S.listTab);
+const LIST_SORTS = [
+  ["recent", "Нові спочатку"],
+  ["old", "Старі спочатку"],
+  ["title", "Назва А–Я"],
+  ["mine", "Моя оцінка"],
+  ["short", "Коротші спочатку"],
+  ["year", "Рік: новіші"]
+];
+
+function listItems() {
+  let list = itemsArr().filter((i) => i.status === S.listTab);
   if (S.listFilter !== "all") list = list.filter((i) => i.type === S.listFilter);
-  const sortKey = S.listTab === "watched" ? "watchedAt" : S.listTab === "watching" ? "updatedAt" : "addedAt";
-  list.sort((a, b) => ts(b[sortKey]) - ts(a[sortKey]));
+  const q = S.listQuery.trim().toLocaleLowerCase("uk");
+  if (q) list = list.filter((i) => (i.title || "").toLocaleLowerCase("uk").includes(q));
+  const dateKey = S.listTab === "watched" ? "watchedAt" : S.listTab === "watching" ? "updatedAt" : "addedAt";
+  const len = (i) => (i.type === "movie" ? (i.runtime || 0) : (i.runtime || 0) * (i.episodes || 0)) || Infinity;
+  const cmp = {
+    recent: (a, b) => ts(b[dateKey]) - ts(a[dateKey]),
+    old: (a, b) => ts(a[dateKey]) - ts(b[dateKey]),
+    title: (a, b) => (a.title || "").localeCompare(b.title || "", "uk"),
+    mine: (a, b) => (b.ratings?.[me()] ?? -1) - (a.ratings?.[me()] ?? -1),
+    short: (a, b) => len(a) - len(b),
+    year: (a, b) => (Number(b.year) || 0) - (Number(a.year) || 0)
+  }[S.listSort] || ((a, b) => ts(b[dateKey]) - ts(a[dateKey]));
+  return list.sort(cmp);
+}
+
+function listBodyHTML() {
+  const list = listItems();
   const wantMin = S.listTab === "want"
     ? list.reduce((a, i) => a + (i.type === "movie" ? (i.runtime || 0) : (i.runtime || 0) * (i.episodes || 0)), 0) : 0;
-  const chip = (val, label) =>
-    `<button class="chip${S.listFilter === val ? " on" : ""}" aria-pressed="${S.listFilter === val}" data-action="list-filter" data-f="${val}">${label}</button>`;
-  return `
-  <h1 class="h1">Наші списки</h1>
-  <div class="segs" role="tablist">
-    ${tabs.map(([k, l]) => `<button role="tab" class="seg${S.listTab === k ? " on" : ""}" aria-selected="${S.listTab === k}"
-      data-action="list-tab" data-tab="${k}"><span>${l}</span><span class="seg-n">${all.filter((i) => i.status === k).length}</span></button>`).join("")}
-  </div>
-  <div class="chips">${chip("all", "Усе")}${chip("movie", "Фільми")}${chip("tv", "Серіали")}</div>
-  ${wantMin ? `<p class="muted small">Якщо подивитись усе: ≈ ${fmtMin(wantMin)}</p>` : ""}
+  const empty = S.listQuery.trim()
+    ? `Нічого не знайшлось за «${esc(S.listQuery.trim())}»`
+    : "Тут поки порожньо. Знайди щось через пошук на головній.";
+  return `${wantMin ? `<p class="muted small">Якщо подивитись усе: ≈ ${fmtMin(wantMin)}</p>` : ""}
   <div class="col gap10">
     ${list.length ? list.map((it) => {
       let extra = "";
@@ -791,8 +810,88 @@ function listsView() {
         extra = `${p.n} з ${p.total || "?"} серій${it.togetherOnly ? " · тільки разом" : ""}`;
       } else extra = `Додав(ла): ${esc(nameOf(it.addedBy))}`;
       return itemRow(it, extra, it.status !== "watched");
-    }).join("") : `<div class="empty muted">Тут поки порожньо. Знайди щось через пошук на головній.</div>`}
+    }).join("") : `<div class="empty muted">${empty}</div>`}
   </div>`;
+}
+
+function updateListBody() {
+  const el = document.getElementById("list-body");
+  if (!el) return;
+  el.innerHTML = listBodyHTML();
+  loadAvail();
+}
+
+function listsView() {
+  const all = itemsArr();
+  const tabs = [["want", "Хочемо Лєрку"], ["watching", "Дивимось"], ["watched", "Подивились"]];
+  const chip = (val, label) =>
+    `<button class="chip${S.listFilter === val ? " on" : ""}" aria-pressed="${S.listFilter === val}" data-action="list-filter" data-f="${val}">${label}</button>`;
+  return `
+  <h1 class="h1">Наші списки</h1>
+  <div class="segs" role="tablist">
+    ${tabs.map(([k, l]) => `<button role="tab" class="seg${S.listTab === k ? " on" : ""}" aria-selected="${S.listTab === k}"
+      data-action="list-tab" data-tab="${k}"><span>${l}</span><span class="seg-n">${all.filter((i) => i.status === k).length}</span></button>`).join("")}
+  </div>
+  <div class="list-tools">
+    <label class="search grow small-search">${icon("search", 18)}<span class="sr">Пошук у списку</span>
+      <input id="lq" type="search" data-keep="1" placeholder="Пошук у списку" autocomplete="off" value="${esc(S.listQuery)}">
+    </label>
+    <label class="sort"><span class="sr">Сортування</span>
+      <select id="lsort">${LIST_SORTS.map(([k, l]) => `<option value="${k}"${S.listSort === k ? " selected" : ""}>${l}</option>`).join("")}</select>
+    </label>
+  </div>
+  <div class="chips">${chip("all", "Усе")}${chip("movie", "Фільми")}${chip("tv", "Серіали")}</div>
+  <div id="list-body">${listBodyHTML()}</div>`;
+}
+
+// ---------- Експорт / резервна копія ----------
+function csvCell(v) {
+  let t = v == null ? "" : String(v);
+  // Захист від «формул» в Excel/Sheets (CSV injection): текст, що починається з = + - @, робимо звичайним текстом
+  if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+  return /[",;\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+}
+
+function downloadFile(name, text, type) {
+  const blob = new Blob([text], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+function exportCSV() {
+  const a = me(), b = partner();
+  const st = { want: "Хочемо Лєрку", watching: "Дивимось", watched: "Подивились" };
+  const iso = (t) => { const ms = ts(t); return ms ? new Date(ms).toISOString().slice(0, 10) : ""; };
+  const head = ["Тип", "Назва", "Рік", "Статус", "Додав(ла)", "Додано", "Подивились",
+    `Оцінка: ${nameOf(a)}`, `Оцінка: ${b ? nameOf(b) : "партнер"}`, `Коментар: ${nameOf(a)}`, `Коментар: ${b ? nameOf(b) : "партнер"}`,
+    "Переглянуто серій", "Всього серій", "Тривалість, хв", "Жанри", "TMDB ID", "Посилання"];
+  const rows = itemsArr().sort((x, y) => ts(y.addedAt) - ts(x.addedAt)).map((i) => [
+    i.type === "movie" ? "Фільм" : "Серіал", i.title, i.year, st[i.status] || i.status, nameOf(i.addedBy),
+    iso(i.addedAt), iso(i.watchedAt), i.ratings?.[a] ?? "", b ? (i.ratings?.[b] ?? "") : "",
+    i.comments?.[a] ?? "", b ? (i.comments?.[b] ?? "") : "",
+    i.type === "tv" ? Object.keys(i.progress || {}).length : "", i.type === "tv" ? (i.episodes || "") : "",
+    i.type === "movie" ? (i.runtime || "") : "", (i.genres || []).join(", "), i.tmdbId,
+    `https://www.themoviedb.org/${i.type}/${i.tmdbId}`
+  ]);
+  // ﻿ на початку — щоб Excel правильно показав кирилицю
+  const csv = "﻿" + [head, ...rows].map((r) => r.map(csvCell).join(",")).join("\r\n");
+  downloadFile(`kino-vdvoh-${new Date().toISOString().slice(0, 10)}.csv`, csv, "text/csv;charset=utf-8");
+  alertMsg(`Збережено ${rows.length} записів`);
+}
+
+function exportJSON() {
+  const clean = (v) => (v && typeof v.toMillis === "function" ? new Date(v.toMillis()).toISOString() : v);
+  const items = itemsArr().map((i) => Object.fromEntries(Object.entries(i).map(([k, v]) => [k, clean(v)])));
+  const data = { app: "Кіно·Вдвох", version: APP_VERSION, exportedAt: new Date().toISOString(),
+    couple: { id: S.couple.id, names: S.couple.names, subs: S.couple.subs || [] }, items };
+  downloadFile(`kino-vdvoh-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(data, null, 2), "application/json");
+  alertMsg(`Резервну копію збережено (${items.length} записів)`);
 }
 
 // ---------- Статистика ----------
@@ -884,7 +983,16 @@ function profileView() {
     <span class="muted">iPhone (Safari): «Поділитися» → «На екран Додому».</span>
     <span class="muted">Android (Chrome): меню ⋮ → «Додати на головний екран».</span>
   </div>
+  <section class="card col gap10">
+    <h2>Резервна копія</h2>
+    <span class="muted small">Усі ваші фільми, статуси, оцінки й коментарі у файлі. CSV відкривається в Excel чи Google Таблицях, JSON — повна технічна копія.</span>
+    <div class="row wrap-row">
+      <button class="btn" data-action="export-csv">Завантажити CSV</button>
+      <button class="btn ghost" data-action="export-json">Повна копія (JSON)</button>
+    </div>
+  </section>
   <button class="btn ghost danger" data-action="logout">Вийти з акаунта</button>
+  <p class="version">Кіно·Вдвох · версія ${APP_VERSION}</p>
   <p class="tmdb-note">Дані про фільми та постери: <a href="https://www.themoviedb.org/" target="_blank" rel="noopener">TMDB</a>.
   This product uses the TMDB API but is not endorsed or certified by TMDB.</p>`;
 }
@@ -1239,6 +1347,8 @@ document.addEventListener("click", async (e) => {
     case "disc-type": S.disc.type = el.dataset.t; refreshDisc(); break;
     case "disc-anim": S.disc.anim = !S.disc.anim; refreshDisc(); break;
     case "next-ep": quickEpisode(el.dataset.id, el.dataset.s, el.dataset.e, Number(el.dataset.min)); break;
+    case "export-csv": exportCSV(); break;
+    case "export-json": exportJSON(); break;
     case "copy-code":
       try { await navigator.clipboard.writeText(S.couple.id); alertMsg("Код скопійовано"); }
       catch { alertMsg(`Код: ${S.couple.id}`); }
@@ -1276,9 +1386,11 @@ document.addEventListener("submit", async (e) => {
 
 document.addEventListener("input", (e) => {
   if (e.target.id === "q") onSearchInput(e.target.value);
+  if (e.target.id === "lq") { S.listQuery = e.target.value; updateListBody(); }
 });
 
 document.addEventListener("change", (e) => {
+  if (e.target.id === "lsort") { S.listSort = e.target.value; updateListBody(); return; }
   if (e.target.dataset?.change === "comment" && S.current) {
     const v = e.target.value.trim();
     upsert({ [`comments.${me()}`]: v ? v : deleteField() }, "watched");
