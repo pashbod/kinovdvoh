@@ -8,7 +8,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
 import {
   getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, onSnapshot,
-  collection, serverTimestamp, deleteField, arrayUnion, arrayRemove
+  collection, serverTimestamp, deleteField, arrayUnion, arrayRemove, writeBatch, Timestamp
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
 import { firebaseConfig, TMDB_TOKEN } from "./config.js";
 
@@ -16,7 +16,7 @@ const fbApp = initializeApp(firebaseConfig);
 const auth = getAuth(fbApp);
 const db = getFirestore(fbApp);
 
-const APP_VERSION = "1.8";
+const APP_VERSION = "1.9";
 const IMG = "https://image.tmdb.org/t/p/";
 const REGION = "UA"; // країна для «Де подивитись» (дані JustWatch)
 // MEGOGO немає в даних JustWatch, тому він додається вручну і працює лише як кнопка пошуку.
@@ -43,6 +43,7 @@ const S = {
   listFilter: "all",
   listQuery: "",       // пошук у списках
   listSort: "recent",  // сортування у списках
+  imp: { stage: "idle", overwrite: false, defaultStatus: "watched" }, // імпорт
   season: {},          // tvId -> обраний сезон
   current: null,       // { type, data } — відкрита картка
   lastHash: null,
@@ -894,6 +895,263 @@ function exportJSON() {
   alertMsg(`Резервну копію збережено (${items.length} записів)`);
 }
 
+// ---------- Імпорт (JSON-копія або CSV) ----------
+const IMPORT_MAX_BYTES = 3 * 1024 * 1024;
+const IMPORT_MAX_ITEMS = 3000;
+const STATUS_FROM_TEXT = {
+  "хочемо лєрку": "want", "хочемо": "want", "хочемо подивитись": "want", "want": "want",
+  "дивимось": "watching", "watching": "watching",
+  "подивились": "watched", "watched": "watched"
+};
+
+function parseCSV(text) {
+  text = text.replace(/^﻿/, "");
+  const first = text.split(/\r?\n/, 1)[0] || "";
+  // Excel з українською локаллю часто зберігає CSV через «;»
+  const delim = (first.match(/;/g) || []).length > (first.match(/,/g) || []).length ? ";" : ",";
+  const rows = [];
+  let row = [], cell = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; }
+      else cell += c;
+    } else if (c === '"') q = true;
+    else if (c === delim) { row.push(cell); cell = ""; }
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      row.push(cell); rows.push(row); row = []; cell = "";
+    } else cell += c;
+  }
+  if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((x) => x.trim() !== ""));
+}
+// Знімаємо наш захист від формул: '=… → =…
+const unguard = (t) => (/^'[=+\-@]/.test(t) ? t.slice(1) : t);
+const clampText = (t, n) => String(t ?? "").slice(0, n);
+const validRating = (v) => {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) && n >= 1 && n <= 10 ? n : null;
+};
+const toTs = (v) => {
+  if (!v) return null;
+  const d = new Date(v);
+  return isNaN(d) ? null : Timestamp.fromDate(d);
+};
+
+function importBoxHTML() {
+  const im = S.imp;
+  if (im.stage === "idle" || im.stage === "error") return `
+    <span class="muted small">Підтримується наша копія (.json або .csv з цього застосунку) і CSV з інших сервісів (наприклад, Letterboxd) з колонками «Назва/Name» і «Рік/Year».</span>
+    ${im.stage === "error" ? `<p class="error">${esc(im.error)}</p>` : ""}
+    <label class="btn file-btn">Обрати файл…<input id="imp-file" type="file" accept=".json,.csv,application/json,text/csv"></label>`;
+  if (im.stage === "parsing") return `<p class="small">Читаю файл і шукаю фільми в TMDB… ${im.done || 0} з ${im.total || "?"}</p>`;
+  if (im.stage === "importing") return `<p class="small">Записую… ${im.done || 0} з ${im.total || "?"}</p>`;
+  if (im.stage === "done") return `<div class="banner ok">Готово: імпортовано ${im.written} записів${im.skipped ? `, пропущено ${im.skipped} (вже були)` : ""}.</div>
+    <button class="btn ghost" data-action="imp-reset">Імпортувати ще</button>`;
+  // preview
+  const c = im.cands;
+  const existing = c.filter((x) => S.items.has(itemKey(x.type, x.tmdbId)));
+  const fresh = c.length - existing.length;
+  const toWrite = im.overwrite ? c.length : fresh;
+  return `
+    <p class="small"><b>${esc(im.fileName)}</b> · ${im.kindLabel}</p>
+    <ul class="imp-summary small">
+      <li>Знайдено записів: <b>${c.length}</b></li>
+      <li>Нових: <b>${fresh}</b></li>
+      <li>Вже є у ваших списках: <b>${existing.length}</b></li>
+      ${im.notFound.length ? `<li class="warn">Не знайдено в TMDB: <b>${im.notFound.length}</b> — ${esc(im.notFound.slice(0, 5).join(", "))}${im.notFound.length > 5 ? "…" : ""}</li>` : ""}
+    </ul>
+    ${im.generic ? `<label class="field">Куди додати фільми без статусу
+      <select id="imp-status">
+        <option value="watched"${im.defaultStatus === "watched" ? " selected" : ""}>Подивились</option>
+        <option value="want"${im.defaultStatus === "want" ? " selected" : ""}>Хочемо Лєрку</option>
+      </select></label>` : ""}
+    ${existing.length ? `<label class="check-row"><input type="checkbox" id="imp-overwrite"${im.overwrite ? " checked" : ""}>
+      Перезаписати ті, що вже є (інакше вони залишаться як зараз)</label>` : ""}
+    <div class="row wrap-row">
+      <button class="btn primary" data-action="imp-run"${toWrite ? "" : " disabled"}>Імпортувати ${toWrite}</button>
+      <button class="btn ghost" data-action="imp-reset">Скасувати</button>
+    </div>`;
+}
+
+function updateImportBox() {
+  const el = document.getElementById("import-box");
+  if (el) el.innerHTML = importBoxHTML();
+}
+
+// Відповідність «ім'я → uid» у поточній парі
+function nameToUid() {
+  const map = {};
+  for (const [uid, name] of Object.entries(S.couple?.names || {})) map[String(name).trim().toLocaleLowerCase("uk")] = uid;
+  return map;
+}
+
+async function handleImportFile(file) {
+  if (!file) return;
+  const fail = (msg) => { S.imp = { ...S.imp, stage: "error", error: msg }; updateImportBox(); };
+  if (file.size > IMPORT_MAX_BYTES) return fail("Файл завеликий (максимум 3 МБ).");
+  let text;
+  try { text = await file.text(); } catch { return fail("Не вдалося прочитати файл."); }
+  S.imp = { ...S.imp, stage: "parsing", fileName: file.name, done: 0, total: 0 };
+  updateImportBox();
+  try {
+    const isJson = /\.json$/i.test(file.name) || text.trim().startsWith("{");
+    const res = isJson ? await candidatesFromJSON(text) : await candidatesFromCSV(text);
+    if (!res.cands.length && !res.notFound.length) return fail("У файлі не знайдено жодного фільму чи серіалу.");
+    S.imp = { ...S.imp, stage: "preview", ...res };
+    updateImportBox();
+  } catch (e) {
+    console.error(e);
+    fail(e.userMessage || "Файл має невідомий формат або пошкоджений.");
+  }
+}
+
+async function candidatesFromJSON(text) {
+  let data;
+  try { data = JSON.parse(text); } catch { throw Object.assign(new Error(), { userMessage: "Це не схоже на правильний JSON." }); }
+  if (!Array.isArray(data?.items)) throw Object.assign(new Error(), { userMessage: "У JSON немає списку items — це не резервна копія Кіно·Вдвох." });
+  const backupNames = data.couple?.names || {};
+  const byName = nameToUid();
+  const members = new Set(S.couple?.members || []);
+  // uid з копії → uid у поточній парі (той самий акаунт або той самий ім'я)
+  const mapUid = (uid) => members.has(uid) ? uid : byName[String(backupNames[uid] || "").trim().toLocaleLowerCase("uk")] || null;
+  const mapObj = (o, fn) => {
+    const out = {};
+    for (const [uid, v] of Object.entries(o || {})) { const m = mapUid(uid); const val = fn(v); if (m && val != null) out[m] = val; }
+    return out;
+  };
+  const cands = [];
+  for (const it of data.items.slice(0, IMPORT_MAX_ITEMS)) {
+    const type = it.type === "tv" ? "tv" : it.type === "movie" ? "movie" : null;
+    const id = Number(it.tmdbId);
+    if (!type || !Number.isInteger(id) || id <= 0) continue;
+    const progress = {};
+    for (const [k, v] of Object.entries(it.progress || {})) if (/^\d{1,3}-\d{1,4}$/.test(k)) progress[k] = Math.max(0, Math.round(Number(v) || 0));
+    cands.push({
+      type, tmdbId: id,
+      base: {
+        type, tmdbId: id, title: clampText(it.title, 200), poster: typeof it.poster === "string" && it.poster.startsWith("/") ? it.poster : null,
+        year: clampText(it.year, 4), runtime: Math.max(0, Math.round(Number(it.runtime) || 0)),
+        genres: Array.isArray(it.genres) ? it.genres.slice(0, 10).map((g) => clampText(g, 40)) : [],
+        episodes: type === "tv" ? Math.max(0, Math.round(Number(it.episodes) || 0)) : null,
+        seasons: type === "tv" ? Math.max(0, Math.round(Number(it.seasons) || 0)) : null
+      },
+      status: ["want", "watching", "watched"].includes(it.status) ? it.status : "want",
+      addedBy: mapUid(it.addedBy) || me(),
+      addedAt: toTs(it.addedAt), watchedAt: toTs(it.watchedAt),
+      ratings: mapObj(it.ratings, validRating),
+      comments: mapObj(it.comments, (v) => (v ? clampText(v, 500) : null)),
+      progress, togetherOnly: !!it.togetherOnly
+    });
+  }
+  return { cands, notFound: [], kindLabel: "резервна копія JSON", generic: false };
+}
+
+async function candidatesFromCSV(text) {
+  const rows = parseCSV(text);
+  if (rows.length < 2) throw Object.assign(new Error(), { userMessage: "У CSV немає рядків з даними." });
+  const head = rows[0].map((h) => h.trim().toLocaleLowerCase("uk"));
+  const col = (...names) => head.findIndex((h) => names.includes(h));
+  const iId = col("tmdb id"), iType = col("тип", "type"), iTitle = col("назва", "name", "title", "фільм", "film", "movie");
+  const iYear = col("рік", "year"), iStatus = col("статус", "status"), iAdded = col("додано", "date added");
+  const iWatched = col("подивились", "watched date", "date"), iBy = col("додав(ла)");
+  const iRating = col("rating", "your rating", "оцінка");
+  if (iId < 0 && iTitle < 0) throw Object.assign(new Error(), { userMessage: "Не знайшов колонку з назвою (Назва / Name / Title) або TMDB ID." });
+  const ours = iId >= 0;
+  const byName = nameToUid();
+  // Колонки «Оцінка: Ім'я» / «Коментар: Ім'я» з нашого експорту
+  const perUser = (prefix) => head.map((h, i) => {
+    if (!h.startsWith(prefix)) return null;
+    const uid = byName[h.slice(prefix.length).trim()];
+    return uid ? { i, uid } : null;
+  }).filter(Boolean);
+  const rateCols = perUser("оцінка:"), commentCols = perUser("коментар:");
+  const data = rows.slice(1, IMPORT_MAX_ITEMS + 1).map((r) => r.map((x) => unguard(x.trim())));
+  // Шкала оцінок у чужих CSV: якщо всі ≤ 5 — це п'ятибальна (Letterboxd), множимо на 2
+  const ext = iRating >= 0 ? data.map((r) => Number(String(r[iRating]).replace(",", "."))).filter((n) => n > 0) : [];
+  const fivePoint = ext.length && Math.max(...ext) <= 5;
+
+  S.imp.total = data.length;
+  const cands = [], notFound = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < data.length) {
+      const r = data[next++];
+      const title = iTitle >= 0 ? r[iTitle] : "";
+      const year = iYear >= 0 ? (r[iYear] || "").slice(0, 4) : "";
+      let type = iType >= 0 && /серіал|tv/i.test(r[iType] || "") ? "tv" : "movie";
+      let id = ours ? Number(r[iId]) : 0;
+      try {
+        if (!id) {
+          const found = await tmdb(`search/${type}`, { query: title, ...(year ? { [type === "movie" ? "year" : "first_air_date_year"]: year } : {}) });
+          id = found.results?.[0]?.id || 0;
+        }
+        if (!id) { notFound.push(title || "без назви"); continue; }
+        const d = await tmdb(`${type}/${id}`);
+        const ratings = {}, comments = {};
+        for (const { i, uid } of rateCols) { const v = validRating(r[i]); if (v) ratings[uid] = v; }
+        for (const { i, uid } of commentCols) if (r[i]) comments[uid] = clampText(r[i], 500);
+        if (!ours && iRating >= 0) {
+          const raw = Number(String(r[iRating]).replace(",", "."));
+          const v = validRating(fivePoint ? raw * 2 : raw);
+          if (v) ratings[me()] = v;
+        }
+        const st = iStatus >= 0 ? STATUS_FROM_TEXT[(r[iStatus] || "").trim().toLocaleLowerCase("uk")] : null;
+        cands.push({
+          type, tmdbId: id, base: baseFields(type, d),
+          status: st || null, // null → обере людина при імпорті
+          addedBy: (iBy >= 0 && byName[(r[iBy] || "").trim().toLocaleLowerCase("uk")]) || me(),
+          addedAt: iAdded >= 0 ? toTs(r[iAdded]) : null, watchedAt: iWatched >= 0 ? toTs(r[iWatched]) : null,
+          ratings, comments, progress: {}, togetherOnly: false
+        });
+      } catch {
+        notFound.push(title || `TMDB ${id}`);
+      } finally {
+        S.imp.done = (S.imp.done || 0) + 1;
+        updateImportBox();
+      }
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]); // 4 запити паралельно, щоб не впертись у ліміти TMDB
+  // Прибираємо дублікати всередині файлу
+  const seen = new Set();
+  const uniq = cands.filter((c) => { const k = itemKey(c.type, c.tmdbId); if (seen.has(k)) return false; seen.add(k); return true; });
+  return { cands: uniq, notFound, kindLabel: ours ? "CSV з Кіно·Вдвох" : "CSV з іншого сервісу", generic: !ours || iStatus < 0 };
+}
+
+async function runImport() {
+  const im = S.imp;
+  const list = im.cands.filter((c) => im.overwrite || !S.items.has(itemKey(c.type, c.tmdbId)));
+  S.imp = { ...im, stage: "importing", done: 0, total: list.length };
+  updateImportBox();
+  try {
+    for (let i = 0; i < list.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const c of list.slice(i, i + 400)) {
+        const status = c.status || im.defaultStatus || "watched";
+        batch.set(doc(db, "couples", S.couple.id, "items", itemKey(c.type, c.tmdbId)), {
+          ...c.base,
+          status,
+          addedBy: c.addedBy || me(),
+          addedAt: c.addedAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          ...(status === "watched" ? { watchedAt: c.watchedAt || serverTimestamp() } : c.watchedAt ? { watchedAt: c.watchedAt } : {}),
+          ratings: c.ratings || {}, comments: c.comments || {}, progress: c.progress || {}, togetherOnly: !!c.togetherOnly
+        });
+      }
+      await batch.commit();
+      S.imp.done = Math.min(list.length, i + 400);
+      updateImportBox();
+    }
+    S.imp = { stage: "done", written: list.length, skipped: im.cands.length - list.length, overwrite: false, defaultStatus: im.defaultStatus };
+  } catch (e) {
+    console.error(e);
+    S.imp = { ...S.imp, stage: "error", error: `Не вдалося записати: ${e.code || e.message}. Частину записів могло бути збережено — перевір списки.` };
+  }
+  updateImportBox();
+}
+
 // ---------- Статистика ----------
 function statsView() {
   const all = itemsArr();
@@ -990,6 +1248,9 @@ function profileView() {
       <button class="btn" data-action="export-csv">Завантажити CSV</button>
       <button class="btn ghost" data-action="export-json">Повна копія (JSON)</button>
     </div>
+    <div class="divider-line"></div>
+    <h2>Імпорт</h2>
+    <div id="import-box">${importBoxHTML()}</div>
   </section>
   <button class="btn ghost danger" data-action="logout">Вийти з акаунта</button>
   <p class="version">Кіно·Вдвох · версія ${APP_VERSION}</p>
@@ -1349,6 +1610,8 @@ document.addEventListener("click", async (e) => {
     case "next-ep": quickEpisode(el.dataset.id, el.dataset.s, el.dataset.e, Number(el.dataset.min)); break;
     case "export-csv": exportCSV(); break;
     case "export-json": exportJSON(); break;
+    case "imp-run": runImport(); break;
+    case "imp-reset": S.imp = { stage: "idle", overwrite: false, defaultStatus: S.imp.defaultStatus }; updateImportBox(); break;
     case "copy-code":
       try { await navigator.clipboard.writeText(S.couple.id); alertMsg("Код скопійовано"); }
       catch { alertMsg(`Код: ${S.couple.id}`); }
@@ -1391,6 +1654,9 @@ document.addEventListener("input", (e) => {
 
 document.addEventListener("change", (e) => {
   if (e.target.id === "lsort") { S.listSort = e.target.value; updateListBody(); return; }
+  if (e.target.id === "imp-file") { handleImportFile(e.target.files?.[0]); return; }
+  if (e.target.id === "imp-overwrite") { S.imp.overwrite = e.target.checked; updateImportBox(); return; }
+  if (e.target.id === "imp-status") { S.imp.defaultStatus = e.target.value; return; }
   if (e.target.dataset?.change === "comment" && S.current) {
     const v = e.target.value.trim();
     upsert({ [`comments.${me()}`]: v ? v : deleteField() }, "watched");

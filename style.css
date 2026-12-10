@@ -218,3 +218,12 @@ form.row { align-items: flex-end; }
 .sort select { height: 44px; border-radius: 14px; border: 1px solid var(--border); background: var(--surface); color: var(--text);
   padding: 0 10px; font: 600 13px Manrope, sans-serif; max-width: 150px; }
 .version { text-align: center; font-size: 12px; color: #7C818C; margin: 4px 0 0; }
+/* v1.9: імпорт */
+.divider-line { height: 1px; background: var(--border); margin: 6px 0; }
+.file-btn { position: relative; overflow: hidden; align-self: flex-start; cursor: pointer; }
+.file-btn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.imp-summary { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.imp-summary .warn { color: #F0B86E; }
+.check-row { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; color: var(--soft); }
+.check-row input { width: 20px; height: 20px; margin: 0; flex-shrink: 0; accent-color: var(--accent); }
+.field select { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; color: var(--text); font-size: 15px; }
