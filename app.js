@@ -90,6 +90,7 @@ const ICON = {
   back: '<path d="M15 18l-6-6 6-6"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   dice: '<rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor"/>',
+  ticket: '<path d="M3 8a2 2 0 0 0 2-2h14a2 2 0 0 0 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 0-2 2H5a2 2 0 0 0-2-2v-2a2 2 0 0 0 0-4z"/><path d="M14 6v12" stroke-dasharray="2 2"/>',
   lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'
 };
 const icon = (name, size = 22) =>
@@ -264,6 +265,7 @@ function shell(content, active) {
       <div class="brand">Кіно<span>·</span>Вдвох</div>
       ${link("#/", "Головна", "home", "home")}
       ${link("#/lists", "Списки", "list", "lists")}
+      ${link("#/cinema", "Кіно", "ticket", "cinema")}
       ${link("#/stats", "Статистика", "stats", "stats")}
       ${link("#/profile", "Профіль", "user", "profile")}
     </nav>
@@ -295,12 +297,12 @@ function render() {
   S.lastHash = location.hash;
   if (page === "lists") { $app.innerHTML = shell(listsView(), "lists"); loadAvail(); return; }
   if (page === "stats") return void ($app.innerHTML = shell(statsView(), "stats"));
+  if (page === "cinema") { $app.innerHTML = shell(cinemaView(), "cinema"); loadCinema(); return; }
   if (page === "profile") { $app.innerHTML = shell(profileView(), "profile"); loadSubsPicker(); return; }
   $app.innerHTML = shell(homeView(), "home");
   loadRecs();
   loadNext();
   loadDisc();
-  loadCinema();
 }
 
 window.addEventListener("hashchange", () => {
@@ -326,7 +328,7 @@ function ratingsMini(it) {
   if (a == null && b == null) return "";
   return `<div class="mini-rates">
     ${a != null ? `<span class="c-me">${esc(nameOf(me()))} ${a}</span>` : ""}
-    ${b != null ? `<span class="c-her">${esc(nameOf(partner()))} ${b}</span>` : ""}
+    ${b != null ? `<span class="c-her">${esc(nameOf(partner()))} ${a != null ? b : "🙈"}</span>` : ""}
   </div>`;
 }
 
@@ -352,7 +354,6 @@ function progressOf(it) {
 function homeView() {
   const items = itemsArr();
   const watching = items.filter((i) => i.status === "watching").sort((a, b) => ts(b.updatedAt) - ts(a.updatedAt));
-  const recent = items.filter((i) => i.status === "watched").sort((a, b) => ts(b.watchedAt) - ts(a.watchedAt)).slice(0, 3);
   const h = new Date().getHours();
   const greet = h < 12 ? "Доброго ранку" : h < 18 ? "Доброго дня" : "Доброго вечора";
   const solo = (S.couple.members || []).length < 2;
@@ -362,22 +363,22 @@ function homeView() {
     ${avatars()}
   </header>
   ${solo ? `<div class="banner">Ти поки сам(а) в парі. Надішли код <b>${esc(S.couple.id)}</b> партнеру, щоб приєднатися. <a href="#/profile">Детальніше</a></div>` : ""}
-  <label class="search">${icon("search", 20)}<span class="sr">Пошук</span>
-    <input id="q" data-keep="1" type="search" placeholder="Пошук фільмів і серіалів" autocomplete="off" value="${esc(S.search.q)}">
-  </label>
+  <div class="search-row">
+    <label class="search grow">${icon("search", 20)}<span class="sr">Пошук</span>
+      <input id="q" data-keep="1" type="search" placeholder="Пошук фільмів і серіалів" autocomplete="off" value="${esc(S.search.q)}">
+    </label>
+    <button class="btn primary square" data-action="random" aria-label="Рандом із «Хочемо Лєрку»" title="Рандом із «Хочемо Лєрку»">${icon("dice", 22)}</button>
+  </div>
   <div id="results">${resultsHTML()}</div>
-  <button class="btn primary wide" data-action="random">${icon("dice", 20)} Рандом із «Хочемо Лєрку»</button>
   ${watching.length ? `<section class="sec"><h2>Продовжити</h2>${watching.map((it) => {
     const p = progressOf(it);
     if (it.type !== "tv") return itemRow(it, "Дивимось зараз");
     return `<div class="continue">${itemRow(it, `<span class="bar"><span style="width:${p.pct}%"></span></span> ${p.n} з ${p.total || "?"} серій${it.togetherOnly ? " · тільки разом" : ""}`)}
       <div class="next-ep" data-next="${it.id}"><span class="muted small">Шукаю наступну серію…</span></div></div>`;
   }).join("")}</section>` : ""}
+  ${!items.length ? `<div class="empty-home"><b>Почніть зі списку 🍿</b><span class="muted small">Знайдіть фільм через пошук і натисніть «Хочемо Лєрку» — тоді запрацюють рандом, «Продовжити» і рекомендації.</span></div>` : ""}
   ${subsSection()}
-  <section class="sec"><h2>Зараз у кіно</h2><div class="hscroll" id="cinema-now"><span class="muted small">Завантаження…</span></div></section>
-  <section class="sec"><h2>Скоро в кіно</h2><div class="hscroll" id="cinema-soon"><span class="muted small">Завантаження…</span></div></section>
   <section class="sec"><h2>Рекомендації для вас</h2><p class="muted small" id="recs-why"></p><div class="hscroll" id="recs"><span class="muted small">Завантаження…</span></div></section>
-  ${recent.length ? `<section class="sec"><h2>Нещодавно подивились</h2>${recent.map((it) => itemRow(it, esc(fmtDate(it.watchedAt)))).join("")}</section>` : ""}
   <p class="tmdb-note">Дані про фільми: TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.</p>`;
 }
 
@@ -579,11 +580,10 @@ function detailView(type, d, season) {
     <div class="segs" role="group" aria-label="Статус">
       ${statusBtn("want", "Хочемо Лєрку")}${statusBtn("watching", "Дивимось")}${statusBtn("watched", "Подивились")}
     </div>
-    ${type === "movie" ? cinemaBlock(d) : ""}
-    ${providersBlock(d)}
     ${it ? `<p class="muted small">Додав(ла): ${esc(nameOf(it.addedBy))}${it.watchedAt && status === "watched" ? ` · подивились ${esc(fmtDate(it.watchedAt))}` : ""}</p>` : ""}
-    ${type === "tv" ? tvBlock(d, it, season) : ""}
-    ${ratingBlock(it)}
+    ${status === "watched"
+      ? `${ratingBlock(it, d.id)}${type === "tv" ? tvBlock(d, it, season) : ""}${providersBlock(d)}`
+      : `${type === "movie" ? cinemaBlock(d) : ""}${type === "tv" ? tvBlock(d, it, season) : ""}${providersBlock(d)}${ratingBlock(it, d.id)}`}
     ${recs.length ? `<section class="sec"><h2>Схожі</h2><div class="hscroll">${recs.map((r) => {
       const t = r.media_type || type;
       return posterTile(t, r.id, t === "movie" ? r.title : r.name, r.poster_path, yearOf(t === "movie" ? r.release_date : r.first_air_date));
@@ -596,13 +596,19 @@ function fact(label, value) {
   return `<div class="fact"><span class="muted small">${label}</span><b>${esc(value)}</b></div>`;
 }
 
-function ratingBlock(it) {
+function ratingBlock(it, tmdbId) {
   const r = it?.ratings || {};
   const c = it?.comments || {};
   const mine = r[me()];
   const p = partner();
   const theirs = p ? r[p] : undefined;
-  const avg = ratingAvg(it || {});
+  // Сліпі оцінки: оцінку партнера видно тільки після того, як ти поставиш свою
+  const hidden = theirs != null && mine == null;
+  const avg = hidden ? null : ratingAvg(it || {});
+  // Анімацію відкриття показуємо лише в перші миті після своєї оцінки (сторінка може перемалюватися кілька разів)
+  const reveal = S.revealFor?.id === tmdbId && Date.now() < S.revealFor.until && !hidden && theirs != null;
+  const diff = !hidden && theirs != null && mine != null ? Math.abs(mine - theirs) : null;
+  const verdict = diff == null ? "" : diff === 0 ? "Ідеальний збіг! 💞" : diff <= 1 ? "Майже однаково 👌" : diff >= 4 ? "Ого, ось це розбіжність 😅" : "";
   const btns = Array.from({ length: 10 }, (_, i) => i + 1).map((v) =>
     `<button class="rate${mine != null && v <= mine ? " on" : ""}" data-action="rate" data-val="${v}" aria-label="Оцінка ${v}" aria-pressed="${mine === v}">${v}</button>`
   ).join("");
@@ -610,8 +616,11 @@ function ratingBlock(it) {
     <div class="card">
       <div class="rate-row"><span class="av me sm">${initial(nameOf(me()))}</span><div class="rates">${btns}</div></div>
       ${p ? `<div class="rate-row"><span class="av her sm">${initial(nameOf(p))}</span>
-        <span class="${theirs != null ? "c-her big-num" : "muted small"}">${theirs != null ? `${theirs} / 10` : `${esc(nameOf(p))}: оцінки ще немає`}</span></div>` : ""}
-      ${avg != null ? `<div class="avg"><span class="muted">Середня пари</span><b>${avg.toFixed(1)}</b></div>` : ""}
+        ${hidden ? `<span class="sealed">🙈 Оцінка від «${esc(nameOf(p))}» уже є, але схована. Постав свою — і побачиш</span>`
+          : theirs != null ? `<span class="c-her big-num${reveal ? " reveal" : ""}">${theirs} / 10</span>`
+          : `<span class="muted small">${esc(nameOf(p))}: оцінки ще немає${mine != null ? " — твою оцінку теж не видно, поки не оцінить" : ""}</span>`}</div>` : ""}
+      ${avg != null && theirs != null && mine != null ? `<div class="avg${reveal ? " reveal" : ""}"><span class="muted">Середня пари</span><b>${avg.toFixed(1)}</b></div>` : ""}
+      ${verdict ? `<div class="verdict${reveal ? " reveal" : ""}">${verdict}</div>` : ""}
     </div>
     <label class="field">Мій коментар
       <textarea rows="2" data-keep="1" data-change="comment" maxlength="500" placeholder="Що запам'яталось?">${esc(c[me()] || "")}</textarea>
@@ -711,6 +720,7 @@ function setStatus(status) {
 function rate(val) {
   const it = curItem();
   const mine = it?.ratings?.[me()];
+  if (mine == null && it?.ratings?.[partner()] != null) S.revealFor = { id: S.current.data.id, until: Date.now() + 1500 };
   const ch = { [`ratings.${me()}`]: mine === val ? deleteField() : val };
   if (!it || it.status === "want") { ch.status = "watched"; ch.watchedAt = serverTimestamp(); }
   upsert(ch, "watched");
@@ -802,7 +812,8 @@ function statsView() {
   }
   const a = me(), b = partner();
   const avgOf = (uid) => {
-    const v = all.map((i) => i.ratings?.[uid]).filter((x) => x != null);
+    // Оцінки партнера рахуємо лише там, де ти теж оцінив, щоб статистика не розкривала «сліпі» оцінки
+    const v = all.filter((i) => uid === a || i.ratings?.[a] != null).map((i) => i.ratings?.[uid]).filter((x) => x != null);
     return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null;
   };
   const both = all.filter((i) => i.ratings?.[a] != null && i.ratings?.[b] != null);
@@ -1134,6 +1145,15 @@ async function forgotPassword(form) {
 }
 
 // ---------- Кінопрокат в Україні ----------
+function cinemaView() {
+  return `
+  <h1 class="h1">Кіно</h1>
+  <p class="muted small">Що зараз у прокаті в Україні і що скоро вийде. Дані: TMDB, можуть бути неповними.</p>
+  <a class="btn wide" href="${MULTIPLEX_URL}" target="_blank" rel="noopener">${icon("ticket", 20)} Розклад сеансів у Multiplex</a>
+  <section class="sec"><h2>Зараз у кіно</h2><div class="grid-tiles" id="cinema-now"><span class="muted small">Завантаження…</span></div></section>
+  <section class="sec"><h2>Скоро в кіно</h2><div class="grid-tiles" id="cinema-soon"><span class="muted small">Завантаження…</span></div></section>`;
+}
+
 const todayISO = () => new Date().toISOString().slice(0, 10);
 const fmtDay = (iso) => new Date(iso).toLocaleDateString("uk-UA", { day: "numeric", month: "long" });
 
@@ -1166,7 +1186,7 @@ async function loadCinema() {
     if (nowBox && document.body.contains(nowBox)) {
       const list = (now.results || []).sort((a, b) => (b.popularity || 0) - (a.popularity || 0)).slice(0, 20);
       nowBox.innerHTML = list.map((r) => tile(r, S.items.has(itemKey("movie", r.id)) ? "у вашому списку" : "")).join("")
-        + `<a class="tile more-tile" href="${MULTIPLEX_URL}" target="_blank" rel="noopener"><span>Розклад у Multiplex →</span></a>`;
+;
       if (!list.length) nowBox.innerHTML = `<span class="muted small">Немає даних для України. <a class="link" href="${MULTIPLEX_URL}" target="_blank" rel="noopener">Відкрити Multiplex</a></span>`;
     }
   } catch {
