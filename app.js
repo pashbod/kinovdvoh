@@ -22,6 +22,9 @@ const REGION = "UA"; // країна для «Де подивитись» (да�
 const MEGOGO_ID = -1;
 const megogoUrl = (q) => `https://megogo.net/ua/search-extended?q=${encodeURIComponent(q)}`;
 const youtubeTrailerUrl = (q) => `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
+const MULTIPLEX_URL = "https://multiplex.ua/";
+// У Multiplex немає пошуку з адресою, тому шукаємо сторінку фільму через Google лише по їхньому сайту
+const multiplexSearchUrl = (title) => `https://www.google.com/search?q=${encodeURIComponent(`site:multiplex.ua/movie ${title}`)}`;
 const jwSubs = () => (S.couple?.subs || []).filter((id) => id > 0);
 const $app = document.getElementById("app");
 
@@ -297,6 +300,7 @@ function render() {
   loadRecs();
   loadNext();
   loadDisc();
+  loadCinema();
 }
 
 window.addEventListener("hashchange", () => {
@@ -370,6 +374,8 @@ function homeView() {
       <div class="next-ep" data-next="${it.id}"><span class="muted small">Шукаю наступну серію…</span></div></div>`;
   }).join("")}</section>` : ""}
   ${subsSection()}
+  <section class="sec"><h2>Зараз у кіно</h2><div class="hscroll" id="cinema-now"><span class="muted small">Завантаження…</span></div></section>
+  <section class="sec"><h2>Скоро в кіно</h2><div class="hscroll" id="cinema-soon"><span class="muted small">Завантаження…</span></div></section>
   <section class="sec"><h2>Рекомендації для вас</h2><p class="muted small" id="recs-why"></p><div class="hscroll" id="recs"><span class="muted small">Завантаження…</span></div></section>
   ${recent.length ? `<section class="sec"><h2>Нещодавно подивились</h2>${recent.map((it) => itemRow(it, esc(fmtDate(it.watchedAt)))).join("")}</section>` : ""}
   <p class="tmdb-note">Дані про фільми: TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.</p>`;
@@ -496,7 +502,7 @@ async function renderDetail(type, id) {
   }
   let data, season = null;
   try {
-    data = await tmdb(`${type}/${id}`, { append_to_response: "recommendations,videos,watch/providers", include_video_language: "uk,en" });
+    data = await tmdb(`${type}/${id}`, { append_to_response: `recommendations,videos,watch/providers${type === "movie" ? ",release_dates" : ""}`, include_video_language: "uk,en" });
     if (!data.overview) {
       const en = await tmdb(`${type}/${id}`, { language: "en-US" });
       data = { ...data, overview: en.overview };
@@ -573,6 +579,7 @@ function detailView(type, d, season) {
     <div class="segs" role="group" aria-label="Статус">
       ${statusBtn("want", "Хочемо Лєрку")}${statusBtn("watching", "Дивимось")}${statusBtn("watched", "Подивились")}
     </div>
+    ${type === "movie" ? cinemaBlock(d) : ""}
     ${providersBlock(d)}
     ${it ? `<p class="muted small">Додав(ла): ${esc(nameOf(it.addedBy))}${it.watchedAt && status === "watched" ? ` · подивились ${esc(fmtDate(it.watchedAt))}` : ""}</p>` : ""}
     ${type === "tv" ? tvBlock(d, it, season) : ""}
@@ -1124,6 +1131,58 @@ async function forgotPassword(form) {
   }
   renderAuth("login");
   alertMsg("Якщо такий акаунт існує, лист для скидання пароля вже в пошті. Перевір і «Спам»");
+}
+
+// ---------- Кінопрокат в Україні ----------
+const todayISO = () => new Date().toISOString().slice(0, 10);
+const fmtDay = (iso) => new Date(iso).toLocaleDateString("uk-UA", { day: "numeric", month: "long" });
+
+// Дата кінопрокату в Україні (тип 3 = театральний, 2 = обмежений)
+function uaTheatrical(d) {
+  const ua = (d.release_dates?.results || []).find((r) => r.iso_3166_1 === REGION);
+  const dates = (ua?.release_dates || []).filter((r) => r.type === 3 || r.type === 2).map((r) => (r.release_date || "").slice(0, 10)).filter(Boolean).sort();
+  return dates[0] || null;
+}
+
+function cinemaBlock(d) {
+  const date = uaTheatrical(d);
+  if (!date) return "";
+  const days = (Date.parse(todayISO()) - Date.parse(date)) / 86400000;
+  let text;
+  if (days < 0) text = `У кіно в Україні з <b>${esc(fmtDay(date))}</b>`;
+  else if (days <= 60) text = `Зараз у кіно в Україні (з ${esc(fmtDay(date))})`;
+  else return ""; // прокат, найімовірніше, уже закінчився
+  return `<div class="cinema-box"><span class="small">${text}</span>
+    <a class="btn sm" href="${esc(multiplexSearchUrl(d.title || d.original_title || ""))}" target="_blank" rel="noopener">Знайти в Multiplex</a></div>`;
+}
+
+async function loadCinema() {
+  const nowBox = document.getElementById("cinema-now");
+  const soonBox = document.getElementById("cinema-soon");
+  const tile = (r, sub) => posterTile("movie", r.id, r.title, r.poster_path, sub);
+  try {
+    const now = await tmdb("movie/now_playing", { region: REGION });
+    if (nowBox && document.body.contains(nowBox)) {
+      const list = (now.results || []).sort((a, b) => (b.popularity || 0) - (a.popularity || 0)).slice(0, 20);
+      nowBox.innerHTML = list.map((r) => tile(r, S.items.has(itemKey("movie", r.id)) ? "у вашому списку" : "")).join("")
+        + `<a class="tile more-tile" href="${MULTIPLEX_URL}" target="_blank" rel="noopener"><span>Розклад у Multiplex →</span></a>`;
+      if (!list.length) nowBox.innerHTML = `<span class="muted small">Немає даних для України. <a class="link" href="${MULTIPLEX_URL}" target="_blank" rel="noopener">Відкрити Multiplex</a></span>`;
+    }
+  } catch {
+    if (nowBox && document.body.contains(nowBox)) nowBox.innerHTML = `<span class="error small">Не вдалося завантажити</span>`;
+  }
+  try {
+    const soon = await tmdb("movie/upcoming", { region: REGION });
+    if (soonBox && document.body.contains(soonBox)) {
+      const t = todayISO();
+      const list = (soon.results || []).filter((r) => (r.release_date || "") > t)
+        .sort((a, b) => a.release_date.localeCompare(b.release_date)).slice(0, 20);
+      soonBox.innerHTML = list.map((r) => tile(r, `з ${fmtDay(r.release_date)}`)).join("")
+        || `<span class="muted small">Немає даних про найближчі прем'єри в Україні</span>`;
+    }
+  } catch {
+    if (soonBox && document.body.contains(soonBox)) soonBox.innerHTML = `<span class="error small">Не вдалося завантажити</span>`;
+  }
 }
 
 // ---------- Обробка подій (делегування) ----------
