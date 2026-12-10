@@ -1152,8 +1152,9 @@ function cinemaBlock(d) {
   if (days < 0) text = `У кіно в Україні з <b>${esc(fmtDay(date))}</b>`;
   else if (days <= 60) text = `Зараз у кіно в Україні (з ${esc(fmtDay(date))})`;
   else return ""; // прокат, найімовірніше, уже закінчився
-  return `<div class="cinema-box"><span class="small">${text}</span>
-    <a class="btn sm" href="${esc(multiplexSearchUrl(d.title || d.original_title || ""))}" target="_blank" rel="noopener">Знайти в Multiplex</a></div>`;
+  const title = d.title || d.original_title || "";
+  return `<div class="cinema-box"><span class="small grow">${text}</span>
+    <a class="btn sm" href="${esc(multiplexSearchUrl(title))}" target="_blank" rel="noopener">Знайти в Multiplex</a></div>`;
 }
 
 async function loadCinema() {
