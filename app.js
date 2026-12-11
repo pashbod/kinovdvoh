@@ -16,7 +16,7 @@ const fbApp = initializeApp(firebaseConfig);
 const auth = getAuth(fbApp);
 const db = getFirestore(fbApp);
 
-const APP_VERSION = "1.9";
+const APP_VERSION = "1.10";
 const IMG = "https://image.tmdb.org/t/p/";
 const REGION = "UA"; // країна для «Де подивитись» (дані JustWatch)
 // MEGOGO немає в даних JustWatch, тому він додається вручну і працює лише як кнопка пошуку.
@@ -44,6 +44,7 @@ const S = {
   listQuery: "",       // пошук у списках
   listSort: "recent",  // сортування у списках
   imp: { stage: "idle", overwrite: false, defaultStatus: "watched" }, // імпорт
+  recap: { mode: "month", y: new Date().getFullYear(), m: new Date().getMonth() }, // підсумки
   season: {},          // tvId -> обраний сезон
   current: null,       // { type, data } — відкрита картка
   lastHash: null,
@@ -734,7 +735,7 @@ function toggleEp(s, e, min) {
   const it = curItem();
   const key = `${s}-${e}`;
   const done = !!it?.progress?.[key];
-  const ch = { [`progress.${key}`]: done ? deleteField() : min };
+  const ch = { [`progress.${key}`]: done ? deleteField() : min, [`progressAt.${key}`]: done ? deleteField() : Date.now() };
   const count = Object.keys(it?.progress || {}).length + (done ? -1 : 1);
   const total = S.current.data.number_of_episodes || 0;
   if (!done && total && count >= total) { ch.status = "watched"; ch.watchedAt = serverTimestamp(); }
@@ -750,8 +751,8 @@ async function toggleSeason(on) {
   const ch = {};
   for (const e of season.episodes || []) {
     const key = `${n}-${e.episode_number}`;
-    if (on && !it?.progress?.[key]) ch[`progress.${key}`] = e.runtime || 0;
-    if (!on && it?.progress?.[key]) ch[`progress.${key}`] = deleteField();
+    if (on && !it?.progress?.[key]) { ch[`progress.${key}`] = e.runtime || 0; ch[`progressAt.${key}`] = Date.now(); }
+    if (!on && it?.progress?.[key]) { ch[`progress.${key}`] = deleteField(); ch[`progressAt.${key}`] = deleteField(); }
   }
   if (on && (!it || it.status === "want")) ch.status = "watching";
   if (Object.keys(ch).length) upsert(ch, "watching");
@@ -1028,6 +1029,8 @@ async function candidatesFromJSON(text) {
     if (!type || !Number.isInteger(id) || id <= 0) continue;
     const progress = {};
     for (const [k, v] of Object.entries(it.progress || {})) if (/^\d{1,3}-\d{1,4}$/.test(k)) progress[k] = Math.max(0, Math.round(Number(v) || 0));
+    const progressAt = {};
+    for (const [k, v] of Object.entries(it.progressAt || {})) if (progress[k] != null && Number.isFinite(Number(v))) progressAt[k] = Number(v);
     cands.push({
       type, tmdbId: id,
       base: {
@@ -1042,7 +1045,7 @@ async function candidatesFromJSON(text) {
       addedAt: toTs(it.addedAt), watchedAt: toTs(it.watchedAt),
       ratings: mapObj(it.ratings, validRating),
       comments: mapObj(it.comments, (v) => (v ? clampText(v, 500) : null)),
-      progress, togetherOnly: !!it.togetherOnly
+      progress, progressAt, togetherOnly: !!it.togetherOnly
     });
   }
   return { cands, notFound: [], kindLabel: "резервна копія JSON", generic: false };
@@ -1137,7 +1140,7 @@ async function runImport() {
           addedAt: c.addedAt || serverTimestamp(),
           updatedAt: serverTimestamp(),
           ...(status === "watched" ? { watchedAt: c.watchedAt || serverTimestamp() } : c.watchedAt ? { watchedAt: c.watchedAt } : {}),
-          ratings: c.ratings || {}, comments: c.comments || {}, progress: c.progress || {}, togetherOnly: !!c.togetherOnly
+          ratings: c.ratings || {}, comments: c.comments || {}, progress: c.progress || {}, progressAt: c.progressAt || {}, togetherOnly: !!c.togetherOnly
         });
       }
       await batch.commit();
@@ -1150,6 +1153,127 @@ async function runImport() {
     S.imp = { ...S.imp, stage: "error", error: `Не вдалося записати: ${e.code || e.message}. Частину записів могло бути збережено — перевір списки.` };
   }
   updateImportBox();
+}
+
+// ---------- Підсумки місяця / року ----------
+const MONTHS = ["Січень", "Лютий", "Березень", "Квітень", "Травень", "Червень", "Липень", "Серпень", "Вересень", "Жовтень", "Листопад", "Грудень"];
+const MONTHS_GEN = ["січні", "лютому", "березні", "квітні", "травні", "червні", "липні", "серпні", "вересні", "жовтні", "листопаді", "грудні"];
+
+// Українська множина: plural(3, "фільм", "фільми", "фільмів") → "3 фільми"
+function plural(n, one, few, many) {
+  const m10 = n % 10, m100 = n % 100;
+  const w = m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many;
+  return `${n} ${w}`;
+}
+
+function recapRange(r) {
+  return r.mode === "year"
+    ? [new Date(r.y, 0, 1).getTime(), new Date(r.y + 1, 0, 1).getTime()]
+    : [new Date(r.y, r.m, 1).getTime(), new Date(r.y, r.m + 1, 1).getTime()];
+}
+
+function shiftRecap(dir) {
+  const r = S.recap;
+  if (r.mode === "year") r.y += dir;
+  else { r.m += dir; if (r.m < 0) { r.m = 11; r.y--; } if (r.m > 11) { r.m = 0; r.y++; } }
+  render();
+}
+
+// Усе, що сталося в періоді [from, to)
+function recapData(from, to) {
+  const all = itemsArr();
+  const inR = (ms) => ms >= from && ms < to;
+  const a = me(), b = partner();
+  const watched = all.filter((i) => i.status === "watched" && inR(ts(i.watchedAt)));
+  const movies = watched.filter((i) => i.type === "movie");
+  const showsDone = watched.filter((i) => i.type === "tv");
+  let epCount = 0, epMin = 0;
+  const perDay = {};
+  for (const it of all) {
+    if (it.type !== "tv") continue;
+    for (const [k, at] of Object.entries(it.progressAt || {})) {
+      if (!inR(at)) continue;
+      epCount++;
+      epMin += it.progress?.[k] || it.runtime || 0;
+      const day = new Date(at).toDateString();
+      perDay[day] = (perDay[day] || 0) + 1;
+    }
+  }
+  const minutes = movies.reduce((s, i) => s + (i.runtime || 0), 0) + epMin;
+  // Найкраще й «найспірніше» — лише там, де оцінили обоє (поважаємо сліпі оцінки)
+  const both = watched.filter((i) => i.ratings?.[a] != null && (!b || i.ratings?.[b] != null));
+  const best = [...both].sort((x, y) => (ratingAvg(y) ?? 0) - (ratingAvg(x) ?? 0))[0] || null;
+  const fight = b ? both.map((i) => ({ i, d: Math.abs(i.ratings[a] - i.ratings[b]) })).filter((x) => x.d >= 2).sort((x, y) => y.d - x.d)[0] || null : null;
+  const genres = {};
+  watched.forEach((i) => (i.genres || []).forEach((g) => (genres[g] = (genres[g] || 0) + 1)));
+  const topGenre = Object.entries(genres).sort((x, y) => y[1] - x[1])[0] || null;
+  const added = all.filter((i) => inR(ts(i.addedAt)));
+  const addedBy = {};
+  added.forEach((i) => (addedBy[i.addedBy] = (addedBy[i.addedBy] || 0) + 1));
+  const topDay = Object.entries(perDay).sort((x, y) => y[1] - x[1])[0] || null;
+  return { watched, movies, showsDone, epCount, minutes, best, fight, topGenre, added, addedBy, topDay };
+}
+
+function recapHTML() {
+  const r = S.recap;
+  const [from, to] = recapRange(r);
+  const d = recapData(from, to);
+  const prevR = r.mode === "year" ? { ...r, y: r.y - 1 } : (r.m === 0 ? { ...r, y: r.y - 1, m: 11 } : { ...r, m: r.m - 1 });
+  const prev = recapData(...recapRange(prevR));
+  const title = r.mode === "year" ? `${r.y} рік` : `${MONTHS[r.m]} ${r.y}`;
+  const inWhat = r.mode === "year" ? `у ${r.y} році` : `у ${MONTHS_GEN[r.m]}`;
+  const prevWhat = r.mode === "year" ? `ніж у ${r.y - 1}` : `ніж у ${MONTHS_GEN[prevR.m]}`;
+  const isFuture = from > Date.now();
+  const nextR = r.mode === "year" ? { ...r, y: r.y + 1 } : (r.m === 11 ? { ...r, y: r.y + 1, m: 0 } : { ...r, m: r.m + 1 });
+  const nextIsFuture = recapRange(nextR)[0] > Date.now();
+  const hours = Math.round(d.minutes / 60);
+  const diffH = hours - Math.round(prev.minutes / 60);
+  const a = me(), b = partner();
+  const nothing = !d.watched.length && !d.epCount && !d.added.length;
+
+  const tile = (emoji, label, body) => `<div class="recap-tile"><span class="recap-emoji" aria-hidden="true">${emoji}</span>
+    <span class="muted small">${label}</span>${body}</div>`;
+  const mini = (it, extra = "") => `<a class="recap-item" href="#/${it.type}/${it.tmdbId}">${posterBox(it.poster, it.title, "sm")}
+    <span class="col"><b class="small">${esc(it.title)}</b>${extra ? `<span class="muted small">${extra}</span>` : ""}</span></a>`;
+
+  // Для року — розбивка по місяцях
+  let months = "";
+  if (r.mode === "year" && !nothing) {
+    const perM = Array.from({ length: 12 }, (_, m) => recapData(new Date(r.y, m, 1).getTime(), new Date(r.y, m + 1, 1).getTime()).minutes / 60);
+    const max = Math.max(...perM, 1);
+    const bestM = perM.indexOf(Math.max(...perM));
+    months = `<div class="recap-months" role="img" aria-label="Години по місяцях">
+      ${perM.map((h, m) => `<div class="rm-col${m === bestM && h > 0 ? " best" : ""}" title="${MONTHS[m]}: ${Math.round(h)} год">
+        <span class="rm-bar" style="height:${Math.max(4, (h / max) * 100)}%"></span><span class="rm-l">${MONTHS[m].slice(0, 3)}</span></div>`).join("")}
+    </div>${perM[bestM] > 0 ? `<p class="muted small center-text">Найкіношніший місяць — <b class="text">${MONTHS[bestM].toLowerCase()}</b></p>` : ""}`;
+  }
+
+  return `<section class="recap">
+    <div class="recap-head">
+      <button class="icon-btn sm-icon" data-action="recap-prev" aria-label="Попередній період">${icon("back", 18)}</button>
+      <div class="col center-col"><b class="recap-title">${title}</b>
+        <div class="recap-modes">
+          <button class="chip${r.mode === "month" ? " on" : ""}" data-action="recap-mode" data-mode="month" aria-pressed="${r.mode === "month"}">Місяць</button>
+          <button class="chip${r.mode === "year" ? " on" : ""}" data-action="recap-mode" data-mode="year" aria-pressed="${r.mode === "year"}">Рік</button>
+        </div></div>
+      <button class="icon-btn sm-icon flip" data-action="recap-next" aria-label="Наступний період"${nextIsFuture ? " disabled" : ""}>${icon("back", 18)}</button>
+    </div>
+    ${nothing ? `<div class="empty muted">${isFuture ? "Цей період ще не настав 🙂" : `${inWhat[0].toUpperCase() + inWhat.slice(1)} ви нічого не відмічали.`}</div>` : `
+    <div class="hero-stat">
+      <span class="small"><b>Разом перед екраном ${inWhat}</b></span>
+      <span class="huge">${hours} год</span>
+      <span class="small">${plural(d.movies.length, "фільм", "фільми", "фільмів")} · ${plural(d.epCount, "серія", "серії", "серій")}${d.showsDone.length ? ` · завершено ${plural(d.showsDone.length, "серіал", "серіали", "серіалів")}` : ""}${prev.minutes || d.minutes ? ` · ${diffH > 0 ? `+${diffH}` : diffH} год ${prevWhat}` : ""}</span>
+    </div>
+    ${months}
+    <div class="recap-grid">
+      ${d.best ? tile("🏆", r.mode === "year" ? "Фільм року" : "Фільм місяця", mini(d.best, `середня ${ratingAvg(d.best).toFixed(1)}`)) : ""}
+      ${d.fight ? tile("🥊", "Найбільше розійшлись", mini(d.fight.i, `${esc(nameOf(a))} ${d.fight.i.ratings[a]} · ${esc(nameOf(b))} ${d.fight.i.ratings[b]}`)) : ""}
+      ${d.topGenre ? tile("🎭", "Улюблений жанр", `<b>${esc(d.topGenre[0])}</b><span class="muted small">${plural(d.topGenre[1], "перегляд", "перегляди", "переглядів")}</span>`) : ""}
+      ${d.topDay && d.topDay[1] >= 3 ? tile("🔥", "Марафон", `<b>${plural(d.topDay[1], "серія", "серії", "серій")} за день</b><span class="muted small">${esc(new Date(d.topDay[0]).toLocaleDateString("uk-UA", { day: "numeric", month: "long" }))}</span>`) : ""}
+      ${d.added.length ? tile("➕", "Додали в списки", `<b>${d.added.length}</b><span class="muted small">${Object.entries(d.addedBy).sort((x, y) => y[1] - x[1]).map(([u, n]) => `${esc(nameOf(u))}: ${n}`).join(" · ")}</span>`) : ""}
+    </div>
+    <p class="tmdb-note">Серії рахуються з моменту, коли ви почали користуватися версією 1.10: раніше застосунок не запам'ятовував дату кожної серії.</p>`}
+  </section>`;
 }
 
 // ---------- Статистика ----------
@@ -1187,6 +1311,8 @@ function statsView() {
 
   return `
   <h1 class="h1">Статистика</h1>
+  ${recapHTML()}
+  <h2 class="section-title">За весь час</h2>
   <div class="hero-stat"><span class="small"><b>Разом перед екраном</b></span>
     <span class="huge">${Math.round(minutes / 60)} год</span>
     ${minutes >= 1440 ? `<span class="small">це ≈ ${(minutes / 1440).toFixed(1)} доби</span>` : ""}</div>
@@ -1451,7 +1577,7 @@ async function loadNext() {
 async function quickEpisode(docId, s, e, min) {
   const it = S.items.get(docId);
   if (!it) return;
-  const ch = { [`progress.${s}-${e}`]: min || 0, updatedAt: serverTimestamp() };
+  const ch = { [`progress.${s}-${e}`]: min || 0, [`progressAt.${s}-${e}`]: Date.now(), updatedAt: serverTimestamp() };
   const count = Object.keys(it.progress || {}).length + 1;
   if (it.episodes && count >= it.episodes) { ch.status = "watched"; ch.watchedAt = serverTimestamp(); }
   try {
@@ -1609,6 +1735,9 @@ document.addEventListener("click", async (e) => {
     case "disc-anim": S.disc.anim = !S.disc.anim; refreshDisc(); break;
     case "next-ep": quickEpisode(el.dataset.id, el.dataset.s, el.dataset.e, Number(el.dataset.min)); break;
     case "export-csv": exportCSV(); break;
+    case "recap-mode": S.recap.mode = el.dataset.mode; render(); break;
+    case "recap-prev": shiftRecap(-1); break;
+    case "recap-next": shiftRecap(1); break;
     case "export-json": exportJSON(); break;
     case "imp-run": runImport(); break;
     case "imp-reset": S.imp = { stage: "idle", overwrite: false, defaultStatus: S.imp.defaultStatus }; updateImportBox(); break;

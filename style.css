@@ -227,3 +227,29 @@ form.row { align-items: flex-end; }
 .check-row { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; color: var(--soft); }
 .check-row input { width: 20px; height: 20px; margin: 0; flex-shrink: 0; accent-color: var(--accent); }
 .field select { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; color: var(--text); font-size: 15px; }
+/* v2.0: безпека */
+.danger-zone { border-color: #4A2A2A; }
+.danger-btn { background: #C24545; color: #fff; border: 0; }
+.center-text { text-align: center; }
+/* v1.10: підсумки місяця / року */
+.recap { display: flex; flex-direction: column; gap: 14px; }
+.recap-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.center-col { align-items: center; gap: 8px; }
+.recap-title { font-family: Unbounded, sans-serif; font-size: 18px; }
+.recap-modes { display: flex; gap: 6px; }
+.icon-btn.sm-icon { background: var(--surface); border: 1px solid var(--border); }
+.icon-btn.sm-icon:disabled { opacity: .35; }
+.flip svg { transform: scaleX(-1); }
+.recap-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
+.recap-tile { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+.recap-emoji { font-size: 22px; }
+.recap-item { display: flex; gap: 10px; align-items: center; }
+.recap-item .poster.sm { width: 40px; }
+.recap-months { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; align-items: end; height: 120px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 12px 10px 6px; }
+.rm-col { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; gap: 4px; }
+.rm-bar { width: 100%; max-width: 18px; background: #3A3F4A; border-radius: 4px 4px 2px 2px; }
+.rm-col.best .rm-bar { background: var(--accent); }
+.rm-l { font-size: 9px; color: var(--muted); }
+.section-title { margin-top: 10px; }
+.center-text { text-align: center; }
