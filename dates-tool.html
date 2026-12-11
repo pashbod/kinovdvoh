@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Тимчасовий інструмент: дати переглядів</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Unbounded:wght@500;700&display=swap">
+  <link rel="stylesheet" href="style.css?v=1.10">
+  <style>
+    .wrap { max-width: 860px; margin: 0 auto; padding: 24px 16px 60px; display: flex; flex-direction: column; gap: 18px; }
+    .row2 { display: flex; align-items: center; gap: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 8px 10px; }
+    .row2 .poster.sm { width: 36px; }
+    .in { background: var(--surface2); border: 1px solid var(--border); border-radius: 10px; color: var(--text); padding: 8px; font: 600 13px Manrope, sans-serif; color-scheme: dark; }
+    .saved { color: #8FD9A8; font-size: 12px; font-weight: 700; min-width: 18px; }
+    .show { flex-direction: column; align-items: stretch; gap: 8px; }
+    .show-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .show-head b { flex: 1 1 140px; }
+    .season { display: flex; align-items: center; gap: 10px; padding-left: 46px; flex-wrap: wrap; }
+    .tabs2 { display: flex; gap: 8px; flex-wrap: wrap; }
+    .warn { background: #2A2416; border: 1px solid #4A3C1A; color: #F7E3B5; border-radius: 12px; padding: 12px 14px; font-size: 14px; }
+  </style>
+</head>
+<body>
+<div class="wrap" id="root"><p class="muted">Завантаження…</p></div>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
+import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
+import { getFirestore, doc, getDoc, updateDoc, onSnapshot, collection, Timestamp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+import { firebaseConfig } from "./config.js";
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const $root = document.getElementById("root");
+const IMG = "https://image.tmdb.org/t/p/w92";
+
+const S = { coupleId: null, items: [], tab: "movies", onlyFirst: true, saved: {} };
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const ts = (t) => (t && typeof t.toMillis === "function" ? t.toMillis() : 0);
+const pad = (n) => String(n).padStart(2, "0");
+const isoMonth = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+const nowMonth = isoMonth(Date.now());
+const poster = (p) => p ? `<img class="poster sm" src="${IMG}${esc(p)}" alt="" loading="lazy">` : `<div class="poster sm noimg"></div>`;
+const fmt = (ms) => ms ? new Date(ms).toLocaleDateString("uk-UA", { day: "numeric", month: "long", year: "numeric" }) : "—";
+// Середина місяця, вечір — щоб дата точно потрапила в цей місяць у будь-якому часовому поясі
+const midMonth = (val) => { const [y, m] = val.split("-").map(Number); const d = new Date(y, m - 1, 15, 20, 0); return d > new Date() ? new Date() : d; };
+
+onAuthStateChanged(auth, async (user) => {
+  if (!user) {
+    $root.innerHTML = `<h1 class="h1">Дати переглядів</h1>
+      <div class="warn">Спершу увійди в застосунок у цьому ж браузері: <a class="link" href="./">відкрити Кіно·Вдвох</a>, а потім повернись на цю сторінку.</div>`;
+    return;
+  }
+  const prof = await getDoc(doc(db, "users", user.uid));
+  S.coupleId = prof.data()?.coupleId;
+  if (!S.coupleId) { $root.innerHTML = `<div class="warn">Не знайшов вашу пару. Відкрий спершу застосунок.</div>`; return; }
+  onSnapshot(collection(db, "couples", S.coupleId, "items"), (qs) => {
+    S.items = [];
+    qs.forEach((d) => S.items.push({ id: d.id, ...d.data() }));
+    render();
+  }, (e) => { $root.innerHTML = `<div class="warn">Помилка доступу: ${esc(e.code || e.message)}</div>`; });
+});
+
+// Перші два дні користування: усе, що відмічено тоді, — найімовірніше, давні перегляди
+function firstDays() {
+  const first = Math.min(...S.items.map((i) => ts(i.addedAt)).filter(Boolean));
+  if (!Number.isFinite(first)) return [0, 0];
+  const d = new Date(first); d.setHours(0, 0, 0, 0);
+  return [d.getTime(), d.getTime() + 2 * 86400000];
+}
+
+function render() {
+  const [from, to] = firstDays();
+  const inFirst = (ms) => ms >= from && ms < to;
+  const movies = S.items.filter((i) => i.status === "watched")
+    // Щойно змінені лишаються в списку до перезавантаження, щоб було видно ✓
+    .filter((i) => !S.onlyFirst || inFirst(ts(i.watchedAt)) || S.saved[i.id])
+    .sort((a, b) => (a.title || "").localeCompare(b.title || "", "uk"));
+  const shows = S.items.filter((i) => i.type === "tv" && Object.keys(i.progress || {}).length)
+    .sort((a, b) => (a.title || "").localeCompare(b.title || "", "uk"));
+  const range = from ? `${new Date(from).getDate()}–${new Date(to - 1).toLocaleDateString("uk-UA", { day: "numeric", month: "long" })}` : "";
+  const focus = document.activeElement?.id;
+
+  $root.innerHTML = `
+    <h1 class="h1">🗓 Дати переглядів</h1>
+    <div class="warn">Тимчасовий інструмент. Розклади фільми й серії по місяцях, коли ви їх реально дивились — і підсумки місяця/року стануть точними.
+      Після цього видали файл <b>dates-tool.html</b> з GitHub. Зміни зберігаються одразу.</div>
+    <div class="tabs2">
+      <button class="chip${S.tab === "movies" ? " on" : ""}" data-tab="movies">Фільми й завершені серіали</button>
+      <button class="chip${S.tab === "eps" ? " on" : ""}" data-tab="eps">Серії</button>
+    </div>
+    ${S.tab === "movies" ? `
+      <label class="check-row"><input type="checkbox" id="only-first"${S.onlyFirst ? " checked" : ""}>
+        Показати лише відмічені ${esc(range)} (коли вносили історію) — ${movies.length}</label>
+      <div class="col gap8">
+        ${movies.map((it) => `<div class="row2">
+          ${poster(it.poster)}
+          <div class="grow col"><b class="small">${esc(it.title)}</b>
+            <span class="muted small">${it.type === "tv" ? "Серіал · " : ""}зараз: ${esc(fmt(ts(it.watchedAt)))}</span></div>
+          <input class="in" type="month" id="m-${esc(it.id)}" data-movie="${esc(it.id)}" max="${nowMonth}" value="${isoMonth(ts(it.watchedAt) || Date.now())}" aria-label="Місяць перегляду">
+          <span class="saved">${S.saved[it.id] ? "✓" : ""}</span>
+        </div>`).join("") || `<p class="muted">Немає фільмів для розкладання 🎉</p>`}
+      </div>` : `
+      <p class="muted small">Для кожного сезону вкажи місяць, коли ви його дивились — дата застосується до всіх відмічених серій цього сезону.</p>
+      <div class="col gap8">
+        ${shows.map((it) => {
+          const bySeason = {};
+          for (const k of Object.keys(it.progress || {})) { const s = k.split("-")[0]; (bySeason[s] = bySeason[s] || []).push(k); }
+          return `<div class="row2 show">
+            <div class="show-head">${poster(it.poster)}<b class="small grow">${esc(it.title)}</b>
+              <label class="small muted">Увесь серіал:</label>
+              <input class="in" type="month" id="all-${esc(it.id)}" data-all="${esc(it.id)}" max="${nowMonth}" aria-label="Місяць для всіх серій"></div>
+            ${Object.keys(bySeason).sort((a, b) => a - b).map((s) => {
+              const keys = bySeason[s];
+              const at = keys.map((k) => it.progressAt?.[k]).filter(Boolean);
+              const cur = at.length ? isoMonth(Math.max(...at)) : "";
+              const key = `${it.id}|${s}`;
+              return `<div class="season small">
+                <span class="grow">Сезон ${esc(s)} · ${keys.length} сер. · ${at.length ? `зараз: ${esc(fmt(Math.max(...at)))}` : "дати немає"}</span>
+                <input class="in" type="month" id="s-${esc(it.id)}-${esc(s)}" data-season="${esc(key)}" max="${nowMonth}" value="${cur}" aria-label="Місяць перегляду сезону ${esc(s)}">
+                <span class="saved">${S.saved[key] ? "✓" : ""}</span></div>`;
+            }).join("")}
+          </div>`;
+        }).join("") || `<p class="muted">Немає серіалів з відміченими серіями</p>`}
+      </div>`}
+    <a class="btn ghost" href="./">← Повернутись у застосунок</a>`;
+  if (focus) document.getElementById(focus)?.focus();
+}
+
+async function save(ref, ch, savedKey) {
+  try {
+    await updateDoc(ref, ch);
+    S.saved[savedKey] = true;
+    render();
+  } catch (e) {
+    alert(`Не вдалося зберегти: ${e.code || e.message}`);
+  }
+}
+
+function seasonChanges(it, season, val) {
+  const at = midMonth(val).getTime();
+  const ch = {};
+  for (const k of Object.keys(it.progress || {})) if (season == null || k.split("-")[0] === season) ch[`progressAt.${k}`] = at;
+  return ch;
+}
+
+document.addEventListener("click", (e) => {
+  const t = e.target.closest("[data-tab]");
+  if (t) { S.tab = t.dataset.tab; render(); }
+});
+
+document.addEventListener("change", (e) => {
+  const el = e.target;
+  const ref = (id) => doc(db, "couples", S.coupleId, "items", id);
+  if (el.id === "only-first") { S.onlyFirst = el.checked; render(); return; }
+  if (!/^\d{4}-\d{2}$/.test(el.value || "")) return;
+  if (el.dataset.movie) {
+    save(ref(el.dataset.movie), { watchedAt: Timestamp.fromDate(midMonth(el.value)) }, el.dataset.movie);
+  } else if (el.dataset.season) {
+    const [id, season] = el.dataset.season.split("|");
+    const it = S.items.find((i) => i.id === id);
+    if (it) save(ref(id), seasonChanges(it, season, el.value), el.dataset.season);
+  } else if (el.dataset.all) {
+    const it = S.items.find((i) => i.id === el.dataset.all);
+    if (it) save(ref(it.id), seasonChanges(it, null, el.value), it.id);
+  }
+});
+</script>
+</body>
+</html>
