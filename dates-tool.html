@@ -18,6 +18,11 @@
     .show-head b { flex: 1 1 140px; }
     .season { display: flex; align-items: center; gap: 10px; padding-left: 46px; flex-wrap: wrap; }
     .tabs2 { display: flex; gap: 8px; flex-wrap: wrap; }
+    .season-box { display: flex; flex-direction: column; gap: 8px; padding: 10px 0 4px 8px; border-top: 1px solid var(--border); }
+    .season label { display: inline-flex; align-items: center; gap: 6px; }
+    .small-btn { min-height: 40px; font-size: 13px; padding: 0 12px; }
+    .eps { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px; }
+    .ep-row { display: flex; align-items: center; gap: 8px; }
     .warn { background: #2A2416; border: 1px solid #4A3C1A; color: #F7E3B5; border-radius: 12px; padding: 12px 14px; font-size: 14px; }
   </style>
 </head>
@@ -35,16 +40,20 @@ const db = getFirestore(app);
 const $root = document.getElementById("root");
 const IMG = "https://image.tmdb.org/t/p/w92";
 
-const S = { coupleId: null, items: [], tab: "movies", onlyFirst: true, saved: {} };
+const S = { coupleId: null, items: [], tab: "movies", onlyFirst: true, saved: {}, open: {} };
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ts = (t) => (t && typeof t.toMillis === "function" ? t.toMillis() : 0);
 const pad = (n) => String(n).padStart(2, "0");
 const isoMonth = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
 const nowMonth = isoMonth(Date.now());
+const isoDay = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const today = isoDay(Date.now());
+// Вечір обраного дня (20:00), але не в майбутньому
+const dayAt = (val) => { const [y, m, d] = val.split("-").map(Number); const x = new Date(y, m - 1, d, 20, 0); return x > new Date() ? new Date() : x; };
+const epSort = (a, b) => { const [s1, e1] = a.split("-").map(Number), [s2, e2] = b.split("-").map(Number); return s1 - s2 || e1 - e2; };
 const poster = (p) => p ? `<img class="poster sm" src="${IMG}${esc(p)}" alt="" loading="lazy">` : `<div class="poster sm noimg"></div>`;
 const fmt = (ms) => ms ? new Date(ms).toLocaleDateString("uk-UA", { day: "numeric", month: "long", year: "numeric" }) : "—";
 // Середина місяця, вечір — щоб дата точно потрапила в цей місяць у будь-якому часовому поясі
-const midMonth = (val) => { const [y, m] = val.split("-").map(Number); const d = new Date(y, m - 1, 15, 20, 0); return d > new Date() ? new Date() : d; };
 
 onAuthStateChanged(auth, async (user) => {
   if (!user) {
@@ -84,7 +93,7 @@ function render() {
 
   $root.innerHTML = `
     <h1 class="h1">🗓 Дати переглядів</h1>
-    <div class="warn">Тимчасовий інструмент. Розклади фільми й серії по місяцях, коли ви їх реально дивились — і підсумки місяця/року стануть точними.
+    <div class="warn">Тимчасовий інструмент. Розклади фільми й серії по днях, коли ви їх реально дивились — і підсумки місяця/року стануть точними.
       Після цього видали файл <b>dates-tool.html</b> з GitHub. Зміни зберігаються одразу.</div>
     <div class="tabs2">
       <button class="chip${S.tab === "movies" ? " on" : ""}" data-tab="movies">Фільми й завершені серіали</button>
@@ -98,28 +107,37 @@ function render() {
           ${poster(it.poster)}
           <div class="grow col"><b class="small">${esc(it.title)}</b>
             <span class="muted small">${it.type === "tv" ? "Серіал · " : ""}зараз: ${esc(fmt(ts(it.watchedAt)))}</span></div>
-          <input class="in" type="month" id="m-${esc(it.id)}" data-movie="${esc(it.id)}" max="${nowMonth}" value="${isoMonth(ts(it.watchedAt) || Date.now())}" aria-label="Місяць перегляду">
+          <input class="in" type="date" id="m-${esc(it.id)}" data-movie="${esc(it.id)}" max="${today}" value="${isoDay(ts(it.watchedAt) || Date.now())}" aria-label="Дата перегляду">
           <span class="saved">${S.saved[it.id] ? "✓" : ""}</span>
         </div>`).join("") || `<p class="muted">Немає фільмів для розкладання 🎉</p>`}
       </div>` : `
-      <p class="muted small">Для кожного сезону вкажи місяць, коли ви його дивились — дата застосується до всіх відмічених серій цього сезону.</p>
+      <p class="muted small">Для сезону вкажи, з якого по який день ви його дивились, і натисни «Розподілити» — серії рівномірно розкладуться по днях.
+        Дату кожної серії можна поправити окремо («Серії ▾»).</p>
       <div class="col gap8">
         ${shows.map((it) => {
           const bySeason = {};
-          for (const k of Object.keys(it.progress || {})) { const s = k.split("-")[0]; (bySeason[s] = bySeason[s] || []).push(k); }
+          for (const k of Object.keys(it.progress || {}).sort(epSort)) { const s = k.split("-")[0]; (bySeason[s] = bySeason[s] || []).push(k); }
           return `<div class="row2 show">
-            <div class="show-head">${poster(it.poster)}<b class="small grow">${esc(it.title)}</b>
-              <label class="small muted">Увесь серіал:</label>
-              <input class="in" type="month" id="all-${esc(it.id)}" data-all="${esc(it.id)}" max="${nowMonth}" aria-label="Місяць для всіх серій"></div>
+            <div class="show-head">${poster(it.poster)}<b class="small">${esc(it.title)}</b></div>
             ${Object.keys(bySeason).sort((a, b) => a - b).map((s) => {
               const keys = bySeason[s];
               const at = keys.map((k) => it.progressAt?.[k]).filter(Boolean);
-              const cur = at.length ? isoMonth(Math.max(...at)) : "";
               const key = `${it.id}|${s}`;
-              return `<div class="season small">
-                <span class="grow">Сезон ${esc(s)} · ${keys.length} сер. · ${at.length ? `зараз: ${esc(fmt(Math.max(...at)))}` : "дати немає"}</span>
-                <input class="in" type="month" id="s-${esc(it.id)}-${esc(s)}" data-season="${esc(key)}" max="${nowMonth}" value="${cur}" aria-label="Місяць перегляду сезону ${esc(s)}">
-                <span class="saved">${S.saved[key] ? "✓" : ""}</span></div>`;
+              const fromV = at.length ? isoDay(Math.min(...at)) : "";
+              const toV = at.length ? isoDay(Math.max(...at)) : "";
+              return `<div class="season-box">
+                <div class="small"><b>Сезон ${esc(s)}</b> · ${keys.length} сер. · ${at.length ? `зараз ${esc(fmt(Math.min(...at)))} — ${esc(fmt(Math.max(...at)))}` : "дат немає"}
+                  <span class="saved">${S.saved[key] ? "✓" : ""}</span></div>
+                <div class="season small">
+                  <label>з <input class="in" type="date" id="f-${esc(key)}" max="${today}" value="${fromV}"></label>
+                  <label>по <input class="in" type="date" id="t-${esc(key)}" max="${today}" value="${toV}"></label>
+                  <button class="btn sm" data-spread="${esc(key)}">Розподілити</button>
+                  <button class="btn ghost small-btn" data-open="${esc(key)}">Серії ${S.open[key] ? "▴" : "▾"}</button>
+                </div>
+                ${S.open[key] ? `<div class="eps">${keys.map((k) => `<label class="ep-row small">E${esc(k.split("-")[1])}
+                  <input class="in" type="date" id="e-${esc(it.id)}-${esc(k)}" data-ep="${esc(it.id)}|${esc(k)}" max="${today}" value="${it.progressAt?.[k] ? isoDay(it.progressAt[k]) : ""}">
+                  <span class="saved">${S.saved[`${it.id}|${k}`] ? "✓" : ""}</span></label>`).join("")}</div>` : ""}
+              </div>`;
             }).join("")}
           </div>`;
         }).join("") || `<p class="muted">Немає серіалів з відміченими серіями</p>`}
@@ -138,32 +156,45 @@ async function save(ref, ch, savedKey) {
   }
 }
 
-function seasonChanges(it, season, val) {
-  const at = midMonth(val).getTime();
-  const ch = {};
-  for (const k of Object.keys(it.progress || {})) if (season == null || k.split("-")[0] === season) ch[`progressAt.${k}`] = at;
-  return ch;
-}
 
 document.addEventListener("click", (e) => {
   const t = e.target.closest("[data-tab]");
-  if (t) { S.tab = t.dataset.tab; render(); }
+  if (t) { S.tab = t.dataset.tab; render(); return; }
+  const o = e.target.closest("[data-open]");
+  if (o) { S.open[o.dataset.open] = !S.open[o.dataset.open]; render(); return; }
+  const sp = e.target.closest("[data-spread]");
+  if (sp) spread(sp.dataset.spread);
 });
+
+// Рівномірно розкладає відмічені серії сезону по днях між «з» і «по»
+function spread(key) {
+  const [id, season] = key.split("|");
+  const it = S.items.find((i) => i.id === id);
+  const f = document.getElementById(`f-${key}`)?.value, t = document.getElementById(`t-${key}`)?.value;
+  if (!it || !/^\d{4}-\d{2}-\d{2}$/.test(f || "") || !/^\d{4}-\d{2}-\d{2}$/.test(t || "")) return alert("Вкажи обидві дати: з і по");
+  const a = dayAt(f).getTime(), b = dayAt(t).getTime();
+  if (b < a) return alert("Дата «по» має бути не раніше за «з»");
+  const keys = Object.keys(it.progress || {}).filter((k) => k.split("-")[0] === season).sort(epSort);
+  const ch = {};
+  keys.forEach((k, i) => {
+    const frac = keys.length === 1 ? 0 : i / (keys.length - 1);
+    const day = new Date(a + Math.round(((b - a) / 86400000) * frac) * 86400000);
+    day.setHours(20, 0, 0, 0);
+    ch[`progressAt.${k}`] = Math.min(day.getTime(), Date.now()) + i; // +i мс — щоб зберегти порядок серій
+  });
+  save(doc(db, "couples", S.coupleId, "items", id), ch, key);
+}
 
 document.addEventListener("change", (e) => {
   const el = e.target;
   const ref = (id) => doc(db, "couples", S.coupleId, "items", id);
   if (el.id === "only-first") { S.onlyFirst = el.checked; render(); return; }
-  if (!/^\d{4}-\d{2}$/.test(el.value || "")) return;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(el.value || "")) return;
   if (el.dataset.movie) {
-    save(ref(el.dataset.movie), { watchedAt: Timestamp.fromDate(midMonth(el.value)) }, el.dataset.movie);
-  } else if (el.dataset.season) {
-    const [id, season] = el.dataset.season.split("|");
-    const it = S.items.find((i) => i.id === id);
-    if (it) save(ref(id), seasonChanges(it, season, el.value), el.dataset.season);
-  } else if (el.dataset.all) {
-    const it = S.items.find((i) => i.id === el.dataset.all);
-    if (it) save(ref(it.id), seasonChanges(it, null, el.value), it.id);
+    save(ref(el.dataset.movie), { watchedAt: Timestamp.fromDate(dayAt(el.value)) }, el.dataset.movie);
+  } else if (el.dataset.ep) {
+    const [id, k] = el.dataset.ep.split("|");
+    save(ref(id), { [`progressAt.${k}`]: dayAt(el.value).getTime() }, el.dataset.ep);
   }
 });
 </script>
