@@ -16,7 +16,7 @@ const fbApp = initializeApp(firebaseConfig);
 const auth = getAuth(fbApp);
 const db = getFirestore(fbApp);
 
-const APP_VERSION = "1.10";
+const APP_VERSION = "1.13";
 const IMG = "https://image.tmdb.org/t/p/";
 const REGION = "UA"; // країна для «Де подивитись» (дані JustWatch)
 // MEGOGO немає в даних JustWatch, тому він додається вручну і працює лише як кнопка пошуку.
@@ -45,6 +45,7 @@ const S = {
   listSort: "recent",  // сортування у списках
   imp: { stage: "idle", overwrite: false, defaultStatus: "watched" }, // імпорт
   recap: { mode: "month", y: new Date().getFullYear(), m: new Date().getMonth() }, // підсумки
+  appCfg: { signupOpen: false, adminEmail: null }, // config/app: чи відкрита реєстрація і хто адмін
   season: {},          // tvId -> обраний сезон
   current: null,       // { type, data } — відкрита картка
   lastHash: null,
@@ -130,6 +131,7 @@ onAuthStateChanged(auth, async (user) => {
   S.profile = null;
   S.ready = false;
   S.user = user;
+  await loadAppConfig();
   if (!user) return renderAuth();
   $app.innerHTML = `<div class="center muted">Завантаження…</div>`;
   try {
@@ -163,6 +165,31 @@ function showFatal(err) {
     <button class="btn" data-action="reload">Перезавантажити</button></div></div>`;
 }
 
+// ---------- Налаштування застосунку (адмін) ----------
+async function loadAppConfig() {
+  try {
+    const snap = await getDoc(doc(db, "config", "app"));
+    const d = snap.exists() ? snap.data() : {};
+    S.appCfg = { signupOpen: d.signupOpen === true, adminEmail: typeof d.adminEmail === "string" ? d.adminEmail.trim().toLowerCase() : null };
+  } catch {
+    // Немає документа або доступу — вважаємо реєстрацію закритою
+    S.appCfg = { signupOpen: false, adminEmail: null };
+  }
+}
+
+async function toggleSignup() {
+  const next = !S.appCfg.signupOpen;
+  if (next && !confirm("Відкрити реєстрацію? Поки вона відкрита, будь-хто з адресою сайту зможе створити акаунт.")) return;
+  try {
+    await updateDoc(doc(db, "config", "app"), { signupOpen: next });
+    S.appCfg.signupOpen = next;
+    alertMsg(next ? "Реєстрацію відкрито" : "Реєстрацію закрито");
+    render();
+  } catch (e) {
+    alertMsg(`Не вдалося змінити: ${e.code || e.message}`);
+  }
+}
+
 // ---------- Екран входу ----------
 function renderAuth(mode = "login", error = "") {
   const reg = mode === "register";
@@ -176,8 +203,8 @@ function renderAuth(mode = "login", error = "") {
     ${error ? `<p class="error">${esc(error)}</p>` : ""}
     <button class="btn primary" type="submit">${reg ? "Зареєструватися" : "Увійти"}</button>
     ${reg ? "" : `<button class="btn ghost" type="button" data-action="forgot">Забув пароль?</button>`}
-    <button class="btn ghost" type="button" data-action="auth-mode" data-mode="${reg ? "login" : "register"}">
-      ${reg ? "Вже є акаунт? Увійти" : "Немає акаунта? Зареєструватися"}</button>
+    ${reg || S.appCfg.signupOpen ? `<button class="btn ghost" type="button" data-action="auth-mode" data-mode="${reg ? "login" : "register"}">
+      ${reg ? "Вже є акаунт? Увійти" : "Немає акаунта? Зареєструватися"}</button>` : `<span class="muted small center-text">Реєстрація закрита 🔒</span>`}
   </form></div>`;
 }
 
@@ -225,6 +252,7 @@ async function createCouple() {
   const ABC = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   const code = Array.from(crypto.getRandomValues(new Uint32Array(6)), (n) => ABC[n % ABC.length]).join("");
   try {
+    await setDoc(doc(db, "users", me()), { name }, { merge: true }); // спершу профіль — правила пускають далі лише зареєстрованих
     await setDoc(doc(db, "couples", code), {
       members: [me()], names: { [me()]: name }, createdAt: serverTimestamp()
     });
@@ -241,6 +269,7 @@ async function joinCouple(code) {
   if (!name) return;
   code = code.trim().toUpperCase();
   try {
+    await setDoc(doc(db, "users", me()), { name }, { merge: true }); // спершу профіль
     const ref = doc(db, "couples", code);
     const snap = await getDoc(ref);
     if (!snap.exists()) return renderPair("Пари з таким кодом немає. Перевір код");
@@ -1378,6 +1407,15 @@ function profileView() {
     <h2>Імпорт</h2>
     <div id="import-box">${importBoxHTML()}</div>
   </section>
+  ${S.appCfg.adminEmail && S.appCfg.adminEmail === (S.user?.email || "").toLowerCase() ? `<section class="card col gap10 admin-card">
+    <h2>👑 Адмін</h2>
+    <div class="row between-row">
+      <div class="col"><b class="small">Реєстрація нових користувачів</b>
+        <span class="muted small">${S.appCfg.signupOpen ? "Відкрита — на екрані входу є кнопка «Зареєструватися»" : "Закрита — кнопки реєстрації немає"}</span></div>
+      <button class="switch${S.appCfg.signupOpen ? " on" : ""}" role="switch" aria-checked="${S.appCfg.signupOpen}" aria-label="Реєстрація нових користувачів" data-action="toggle-signup"><span></span></button>
+    </div>
+    <span class="muted small">Перемикач ховає або показує кнопку «Зареєструватися» на екрані входу.</span>
+  </section>` : ""}
   <button class="btn ghost danger" data-action="logout">Вийти з акаунта</button>
   <p class="version">Кіно·Вдвох · версія ${APP_VERSION}</p>
   <p class="tmdb-note">Дані про фільми та постери: <a href="https://www.themoviedb.org/" target="_blank" rel="noopener">TMDB</a>.
@@ -1735,6 +1773,7 @@ document.addEventListener("click", async (e) => {
     case "disc-anim": S.disc.anim = !S.disc.anim; refreshDisc(); break;
     case "next-ep": quickEpisode(el.dataset.id, el.dataset.s, el.dataset.e, Number(el.dataset.min)); break;
     case "export-csv": exportCSV(); break;
+    case "toggle-signup": toggleSignup(); break;
     case "recap-mode": S.recap.mode = el.dataset.mode; render(); break;
     case "recap-prev": shiftRecap(-1); break;
     case "recap-next": shiftRecap(1); break;
@@ -1760,6 +1799,8 @@ document.addEventListener("submit", async (e) => {
     if (kind === "login") {
       await signInWithEmailAndPassword(auth, f.get("email").trim(), f.get("password"));
     } else if (kind === "register") {
+      await loadAppConfig();
+      if (!S.appCfg.signupOpen) return renderAuth("login", "Реєстрація зараз закрита");
       S.pendingName = f.get("name").trim();
       await createUserWithEmailAndPassword(auth, f.get("email").trim(), f.get("password"));
     } else if (kind === "join") {

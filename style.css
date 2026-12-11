@@ -253,3 +253,11 @@ form.row { align-items: flex-end; }
 .rm-l { font-size: 9px; color: var(--muted); }
 .section-title { margin-top: 10px; }
 .center-text { text-align: center; }
+/* v1.13: адмін-перемикач */
+.admin-card { border-color: #4A3C1A; }
+.between-row { justify-content: space-between; gap: 14px; }
+.switch { position: relative; width: 56px; height: 32px; flex-shrink: 0; border-radius: 16px; border: 0; background: #3A3F4A; transition: background .2s; padding: 0; }
+.switch span { position: absolute; top: 4px; left: 4px; width: 24px; height: 24px; border-radius: 50%; background: #F3F1EC; transition: transform .2s; }
+.switch.on { background: var(--accent); }
+.switch.on span { transform: translateX(24px); }
+.center-text { text-align: center; }
