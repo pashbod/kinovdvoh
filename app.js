@@ -16,7 +16,7 @@ const fbApp = initializeApp(firebaseConfig);
 const auth = getAuth(fbApp);
 const db = getFirestore(fbApp);
 
-const APP_VERSION = "1.10";
+const APP_VERSION = "1.12";
 const IMG = "https://image.tmdb.org/t/p/";
 const REGION = "UA"; // країна для «Де подивитись» (дані JustWatch)
 // MEGOGO немає в даних JustWatch, тому він додається вручну і працює лише як кнопка пошуку.
@@ -45,6 +45,7 @@ const S = {
   listSort: "recent",  // сортування у списках
   imp: { stage: "idle", overwrite: false, defaultStatus: "watched" }, // імпорт
   recap: { mode: "month", y: new Date().getFullYear(), m: new Date().getMonth() }, // підсумки
+  collage: { fmt: "story", kind: "all" },  // налаштування колажу
   season: {},          // tvId -> обраний сезон
   current: null,       // { type, data } — відкрита картка
   lastHash: null,
@@ -302,6 +303,7 @@ function render() {
   S.lastHash = location.hash;
   if (page === "lists") { $app.innerHTML = shell(listsView(), "lists"); loadAvail(); return; }
   if (page === "stats") return void ($app.innerHTML = shell(statsView(), "stats"));
+  if (page === "collage") { $app.innerHTML = shell(collageView(), "stats"); drawCollagePreview(); return; }
   if (page === "cinema") { $app.innerHTML = shell(cinemaView(), "cinema"); loadCinema(); return; }
   if (page === "profile") { $app.innerHTML = shell(profileView(), "profile"); loadSubsPicker(); return; }
   $app.innerHTML = shell(homeView(), "home");
@@ -1272,8 +1274,285 @@ function recapHTML() {
       ${d.topDay && d.topDay[1] >= 3 ? tile("🔥", "Марафон", `<b>${plural(d.topDay[1], "серія", "серії", "серій")} за день</b><span class="muted small">${esc(new Date(d.topDay[0]).toLocaleDateString("uk-UA", { day: "numeric", month: "long" }))}</span>`) : ""}
       ${d.added.length ? tile("➕", "Додали в списки", `<b>${d.added.length}</b><span class="muted small">${Object.entries(d.addedBy).sort((x, y) => y[1] - x[1]).map(([u, n]) => `${esc(nameOf(u))}: ${n}`).join(" · ")}</span>`) : ""}
     </div>
+    <a class="btn wide collage-btn" href="#/collage">🖼 Колаж для сторіс</a>
     <p class="tmdb-note">Серії рахуються з моменту, коли ви почали користуватися версією 1.10: раніше застосунок не запам'ятовував дату кожної серії.</p>`}
   </section>`;
+}
+
+// ---------- Колаж «Наш рік / місяць у кіно» ----------
+const COL = { bg: "#0E1014", panel: "#181B22", line: "#262A33", text: "#F3F1EC", soft: "#CFD2D8", muted: "#9AA0AA", accent: "#F2B544", me: "#7AB0FF", her: "#FF8F7E" };
+
+function collageItems() {
+  const r = S.recap;
+  const [from, to] = recapRange(r);
+  const inR = (ms) => ms >= from && ms < to;
+  const kind = S.collage.kind;
+  const map = new Map();
+  for (const it of itemsArr()) {
+    if (kind !== "all" && it.type !== kind) continue;
+    let when = it.status === "watched" && inR(ts(it.watchedAt)) ? ts(it.watchedAt) : 0;
+    if (it.type === "tv") {
+      const eps = Object.values(it.progressAt || {}).filter(inR);
+      if (eps.length) when = Math.max(when, ...eps);
+    }
+    if (when) map.set(it.id, { it, when });
+  }
+  return [...map.values()].sort((a, b) => a.when - b.when).map((x) => x.it);
+}
+
+function collageView() {
+  const r = S.recap, c = S.collage;
+  const title = r.mode === "year" ? `${r.y} рік` : `${MONTHS[r.m]} ${r.y}`;
+  const n = collageItems().length;
+  const chip = (act, v, label, cur) => `<button class="chip${cur === v ? " on" : ""}" aria-pressed="${cur === v}" data-action="${act}" data-v="${v}">${label}</button>`;
+  return `
+  <button class="btn ghost back-link" data-action="back">${icon("back", 18)} Статистика</button>
+  <h1 class="h1">Колаж · ${esc(title)}</h1>
+  <p class="muted small">Період береться з підсумків — щоб змінити місяць чи рік, повернись у Статистику й перегорни.</p>
+  <div class="chips">${chip("col-fmt", "story", "Stories 9:16", c.fmt)}${chip("col-fmt", "post", "Пост 4:5", c.fmt)}</div>
+  <div class="chips">${chip("col-kind", "all", "Усе", c.kind)}${chip("col-kind", "movie", "Фільми", c.kind)}${chip("col-kind", "tv", "Серіали", c.kind)}</div>
+  ${n ? `<div class="collage-wrap ${c.fmt}"><canvas id="collage" aria-label="Попередній перегляд колажу"></canvas>
+      <div class="collage-loading muted small" id="collage-loading">Збираю постери…</div></div>
+    <p class="error small" id="collage-error" hidden></p>
+    <div class="row wrap-row">
+      <button class="btn primary" data-action="col-share">Поділитися</button>
+      <button class="btn" data-action="col-save">Зберегти картинку</button>
+    </div>` : `<div class="empty muted">За цей період нічого не подивились — колажу не буде 🙂</div>`}`;
+}
+
+function loadImg(src) {
+  return new Promise((res) => {
+    if (!src) return res(null);
+    const img = new Image();
+    img.crossOrigin = "anonymous"; // щоб картинку можна було зберегти з canvas
+    img.onload = () => res(img);
+    img.onerror = () => res(null);
+    img.src = src;
+  });
+}
+
+function rr(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function spaced(ctx, text, x, y, spacing) {
+  let cx = x;
+  for (const ch of text) { ctx.fillText(ch, cx, y); cx += ctx.measureText(ch).width + spacing; }
+  return cx - x - spacing;
+}
+
+function fitText(ctx, text, maxW) {
+  if (ctx.measureText(text).width <= maxW) return text;
+  let t = text;
+  while (t.length > 1 && ctx.measureText(t + "…").width > maxW) t = t.slice(0, -1);
+  return t + "…";
+}
+
+function wrapLines(ctx, text, maxW, maxLines) {
+  const words = String(text).split(/\s+/);
+  const lines = [];
+  let line = "";
+  for (const w of words) {
+    const test = line ? `${line} ${w}` : w;
+    if (ctx.measureText(test).width <= maxW) line = test;
+    else { if (line) lines.push(line); line = w; }
+    if (lines.length === maxLines) break;
+  }
+  if (lines.length < maxLines && line) lines.push(line);
+  if (lines.length === maxLines && words.join(" ") !== lines.join(" ")) lines[maxLines - 1] = fitText(ctx, lines[maxLines - 1] + "…", maxW);
+  return lines;
+}
+
+// Найбільші постери, що вміщаються в область
+function bestGrid(n, w, h, gap) {
+  for (let cols = 2; cols <= 12; cols++) {
+    const cw = (w - gap * (cols - 1)) / cols, ch = cw * 1.5;
+    const rows = Math.ceil(n / cols);
+    if (rows * ch + (rows - 1) * gap <= h) return { cols, cw, ch, rows };
+  }
+  const cols = 12, cw = (w - gap * 11) / 12;
+  return { cols, cw, ch: cw * 1.5, rows: Math.ceil(n / cols) };
+}
+
+async function renderCollage(canvas, withPosters = true) {
+  const story = S.collage.fmt === "story";
+  const W = 1080, H = story ? 1920 : 1350, P = 72;
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  await Promise.all([document.fonts.load("700 120px Unbounded"), document.fonts.load("800 40px Manrope"), document.fonts.load("600 40px Manrope")]).catch(() => {});
+
+  const r = S.recap;
+  const [from, to] = recapRange(r);
+  const d = recapData(from, to);
+  const items = collageItems();
+  const a = me(), b = partner();
+  const hours = Math.round(d.minutes / 60);
+  const UNB = "Unbounded, sans-serif", MAN = "Manrope, system-ui, sans-serif";
+
+  // Тло + тонка рамка
+  ctx.fillStyle = COL.bg; ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = COL.line; ctx.lineWidth = 2; rr(ctx, 28, 28, W - 56, H - 56, 36); ctx.stroke();
+
+  // Шапка
+  let y = story ? 150 : 120;
+  ctx.textBaseline = "alphabetic";
+  ctx.fillStyle = COL.accent; ctx.font = `800 28px ${MAN}`;
+  spaced(ctx, "КІНО·ВДВОХ", P, y, 7);
+  ctx.fillStyle = COL.muted; ctx.font = `600 28px ${MAN}`; ctx.textAlign = "right";
+  ctx.fillText(r.mode === "year" ? "ПІДСУМОК РОКУ" : "ПІДСУМОК МІСЯЦЯ", W - P, y); ctx.textAlign = "left";
+
+  y += r.mode === "year" ? (story ? 200 : 165) : (story ? 150 : 120);
+  ctx.fillStyle = COL.text;
+  if (r.mode === "year") {
+    ctx.font = `700 ${story ? 190 : 150}px ${UNB}`;
+    ctx.fillText(String(r.y), P - 6, y);
+  } else {
+    ctx.font = `700 ${story ? 110 : 92}px ${UNB}`;
+    ctx.fillText(fitText(ctx, MONTHS[r.m].toUpperCase(), W - 2 * P), P - 4, y);
+    y += story ? 80 : 66;
+    ctx.fillStyle = COL.accent; ctx.font = `700 ${story ? 64 : 54}px ${UNB}`;
+    ctx.fillText(String(r.y), P - 2, y);
+  }
+  // Імена
+  y += story ? 70 : 58;
+  ctx.font = `600 ${story ? 38 : 34}px ${MAN}`;
+  ctx.fillStyle = COL.me; const n1 = nameOf(a); ctx.fillText(n1, P, y);
+  let x = P + ctx.measureText(n1).width;
+  if (b) {
+    ctx.fillStyle = COL.muted; ctx.fillText("  &  ", x, y); x += ctx.measureText("  &  ").width;
+    ctx.fillStyle = COL.her; ctx.fillText(nameOf(b), x, y);
+  }
+
+  // Цифри
+  y += story ? 170 : 135;
+  ctx.fillStyle = COL.accent; ctx.font = `700 ${story ? 132 : 104}px ${UNB}`;
+  const hTxt = String(hours);
+  ctx.fillText(hTxt, P - 4, y);
+  const hw = ctx.measureText(hTxt).width;
+  ctx.fillStyle = COL.soft; ctx.font = `600 ${story ? 36 : 32}px ${MAN}`;
+  ctx.fillText(hours === 1 ? "година" : hours % 10 >= 2 && hours % 10 <= 4 && (hours % 100 < 12 || hours % 100 > 14) ? "години" : "годин", P + hw + 18, y - (story ? 62 : 50));
+  ctx.fillText("разом перед екраном", P + hw + 18, y - (story ? 16 : 10));
+  // Праворуч: фільми / серії (порожній рядок не показуємо)
+  const films = d.movies.length, eps = d.epCount;
+  const right = [];
+  if (films) right.push(plural(films, "фільм", "фільми", "фільмів"));
+  if (eps) right.push(plural(eps, "серія", "серії", "серій"));
+  ctx.textAlign = "right";
+  right.forEach((t, k) => {
+    ctx.fillStyle = k === 0 ? COL.text : COL.soft;
+    ctx.font = k === 0 ? `800 ${story ? 40 : 34}px ${MAN}` : `600 ${story ? 34 : 30}px ${MAN}`;
+    const yy = right.length === 1 ? y - (story ? 40 : 30) : y - (k === 0 ? (story ? 62 : 50) : (story ? 16 : 10));
+    ctx.fillText(t, W - P, yy);
+  });
+  ctx.textAlign = "left";
+
+  // Нижній блок: фільм періоду + жанр
+  const footerH = story ? 300 : 230;
+  const gridTop = y + (story ? 60 : 44), gridBottom = H - footerH - (story ? 40 : 24);
+  const gap = items.length > 30 ? 10 : 16;
+  const MAXP = 60;
+  const shown = items.length > MAXP ? items.slice(-MAXP + 1) : items;
+  const extra = items.length - shown.length;
+  const cells = shown.length + (extra ? 1 : 0);
+  const g = bestGrid(cells, W - 2 * P, gridBottom - gridTop, gap);
+  const gridW = g.cols * g.cw + (g.cols - 1) * gap;
+  const gridH = g.rows * g.ch + (g.rows - 1) * gap;
+  const gx = (W - gridW) / 2, gy = gridTop + (gridBottom - gridTop - gridH) / 2;
+  const imgs = withPosters ? await Promise.all(shown.map((it) => loadImg(it.poster ? `${IMG}w342${it.poster}` : ""))) : shown.map(() => null);
+  const radius = Math.max(8, Math.min(18, g.cw * 0.08));
+  // Неповний останній ряд — по центру
+  const posOf = (i) => {
+    const row = Math.floor(i / g.cols), lastRow = Math.floor((cells - 1) / g.cols);
+    const inRow = row === lastRow ? cells - lastRow * g.cols : g.cols;
+    const shift = row === lastRow ? (g.cols - inRow) * (g.cw + gap) / 2 : 0;
+    return [gx + shift + (i % g.cols) * (g.cw + gap), gy + row * (g.ch + gap)];
+  };
+  shown.forEach((it, i) => {
+    const [cx, cy] = posOf(i);
+    ctx.save(); rr(ctx, cx, cy, g.cw, g.ch, radius); ctx.clip();
+    const img = imgs[i];
+    if (img) ctx.drawImage(img, cx, cy, g.cw, g.ch);
+    else {
+      ctx.fillStyle = COL.panel; ctx.fillRect(cx, cy, g.cw, g.ch);
+      ctx.fillStyle = COL.soft; ctx.font = `700 ${Math.max(12, g.cw * 0.12)}px ${MAN}`;
+      wrapLines(ctx, it.title, g.cw - 16, 4).forEach((l, k) => ctx.fillText(l, cx + 8, cy + g.ch - 12 - (wrapLines(ctx, it.title, g.cw - 16, 4).length - 1 - k) * g.cw * 0.15));
+    }
+    ctx.restore();
+  });
+  if (extra) {
+    const [cx, cy] = posOf(shown.length);
+    ctx.fillStyle = COL.panel; rr(ctx, cx, cy, g.cw, g.ch, radius); ctx.fill();
+    ctx.fillStyle = COL.accent; ctx.font = `700 ${g.cw * 0.28}px ${UNB}`; ctx.textAlign = "center";
+    ctx.fillText(`+${extra}`, cx + g.cw / 2, cy + g.ch / 2 + g.cw * 0.1); ctx.textAlign = "left";
+  }
+
+  // Картки внизу
+  const fy = H - footerH - 6;
+  const cardH = story ? 180 : 130, colW = (W - 2 * P - 20) / 2;
+  const card = (cx, label, value, sub) => {
+    ctx.fillStyle = COL.panel; rr(ctx, cx, fy, colW, cardH, 26); ctx.fill();
+    ctx.fillStyle = COL.muted; ctx.font = `700 ${story ? 26 : 22}px ${MAN}`;
+    spaced(ctx, label, cx + 28, fy + (story ? 52 : 40), 2);
+    ctx.fillStyle = COL.text; ctx.font = `800 ${story ? 38 : 32}px ${MAN}`;
+    wrapLines(ctx, value, colW - 56, story ? 2 : 1).forEach((l, k) => ctx.fillText(l, cx + 28, fy + (story ? 104 : 84) + k * (story ? 44 : 38)));
+    if (sub && !story) return;
+    if (sub) { ctx.fillStyle = COL.accent; ctx.font = `700 ${story ? 28 : 24}px ${MAN}`; ctx.fillText(sub, cx + 28, fy + cardH - 26); }
+  };
+  card(P, r.mode === "year" ? "🏆 ФІЛЬМ РОКУ" : "🏆 ФІЛЬМ МІСЯЦЯ", d.best ? d.best.title : "—", d.best ? `${ratingAvg(d.best).toFixed(1)} / 10` : "");
+  card(P + colW + 20, "🎭 УЛЮБЛЕНИЙ ЖАНР", d.topGenre ? d.topGenre[0] : "—", d.topGenre ? plural(d.topGenre[1], "перегляд", "перегляди", "переглядів") : "");
+
+  // Підпис
+  ctx.fillStyle = COL.muted; ctx.font = `600 22px ${MAN}`;
+  ctx.fillText("Постери: TMDB", P, H - (story ? 60 : 54));
+  ctx.textAlign = "right"; ctx.fillText("кіно·вдвох", W - P, H - (story ? 60 : 54)); ctx.textAlign = "left";
+}
+
+async function drawCollagePreview() {
+  const canvas = document.getElementById("collage");
+  if (!canvas) return;
+  const loading = document.getElementById("collage-loading");
+  try {
+    await renderCollage(canvas, true);
+    canvas.toDataURL(); // перевірка: чи дозволив браузер «зберігати» постери з TMDB
+    S.collageNoPosters = false;
+  } catch (e) {
+    // Якщо браузер заблокував постери (CORS), малюємо без них, щоб картинку все одно можна було зберегти
+    S.collageNoPosters = true;
+    await renderCollage(canvas, false);
+    const err = document.getElementById("collage-error");
+    if (err) { err.textContent = "Браузер не дозволив використати постери з TMDB, тому колаж зібрано з назвами замість картинок."; err.hidden = false; }
+  }
+  if (loading) loading.remove();
+}
+
+async function saveCollage(share) {
+  const canvas = document.getElementById("collage");
+  if (!canvas) return;
+  const r = S.recap;
+  const name = `kino-vdvoh-${r.mode === "year" ? r.y : `${r.y}-${String(r.m + 1).padStart(2, "0")}`}-${S.collage.fmt}.png`;
+  let blob;
+  try {
+    blob = await new Promise((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error("empty"))), "image/png"));
+  } catch {
+    return alertMsg("Не вдалося зібрати картинку");
+  }
+  const file = new File([blob], name, { type: "image/png" });
+  if (share && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: "Кіно·Вдвох" }); return; }
+    catch (e) { if (e.name === "AbortError") return; }
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+  if (share) alertMsg("Поділитися тут не вийшло — картинку збережено");
 }
 
 // ---------- Статистика ----------
@@ -1738,6 +2017,10 @@ document.addEventListener("click", async (e) => {
     case "recap-mode": S.recap.mode = el.dataset.mode; render(); break;
     case "recap-prev": shiftRecap(-1); break;
     case "recap-next": shiftRecap(1); break;
+    case "col-fmt": S.collage.fmt = el.dataset.v; render(); break;
+    case "col-kind": S.collage.kind = el.dataset.v; render(); break;
+    case "col-save": saveCollage(false); break;
+    case "col-share": saveCollage(true); break;
     case "export-json": exportJSON(); break;
     case "imp-run": runImport(); break;
     case "imp-reset": S.imp = { stage: "idle", overwrite: false, defaultStatus: S.imp.defaultStatus }; updateImportBox(); break;
